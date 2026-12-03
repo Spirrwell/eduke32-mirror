@@ -511,9 +511,12 @@ void G_CacheMapData(void)
             {
                 if (bitmap_test(precachehightile[j], i))
                 {
-                    tileLoadScaled(i);
-
-                    if (videoGetRenderMode() != REND_CLASSIC)
+                    // tileLoadScaled builds the 8-bit copy of a hightile replacement that only the classic renderer
+                    // draws: a full PNG decode plus a closest-palette-color lookup per pixel. The GL renderers never
+                    // read it, so skip it there; classic loads it on first use anyway.
+                    if (videoGetRenderMode() == REND_CLASSIC)
+                        tileLoadScaled(i);
+                    else
                         cacheExtraTextureMaps(i, j);
                 }
             }
