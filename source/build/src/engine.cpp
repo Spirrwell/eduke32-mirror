@@ -195,9 +195,21 @@ static fix16_t global100horiz;  // (-100..300)-scale horiz (the one passed to dr
 int32_t enginecompatibilitymode = ENGINE_EDUKE32;
 #endif
 
+#ifdef USE_OPENGL
+static int32_t bakrendmode;  // the renderer renderSetTarget switched from (to classic, into a tile)
+#endif
+
 classicht_t *tileLoadHigh(int dapicnum)
 {
 #ifdef WITHKPLIB
+#ifdef USE_OPENGL
+    // The classic renderer also draws into a tile while a GL renderer runs the game: a camera's picture on a viewscreen
+    // (renderSetTarget). The 8-bit copy of a hightile replacement is a full PNG decode and a closest-colour lookup per
+    // pixel, never cached: built on demand, the copies for one view of E1L1's security camera took ~5 s. A picture that
+    // small shows nothing more with them than with the tile's own art, which is what it showed before 44409aa47.
+    if (offscreenrendering && bakrendmode != REND_CLASSIC)
+        return NULL;
+#endif
     auto tsiz = tilesiz[dapicnum];
     auto si   = hicfindsubst(dapicnum, 0, 0);
     auto cht  = &classicht[dapicnum];
@@ -1591,9 +1603,6 @@ static int32_t setviewcnt = 0; // interface layers use this now
 static intptr_t bakframeplace[MAXSETVIEW];
 static int32_t bakxsiz[MAXSETVIEW], bakysiz[MAXSETVIEW];
 static vec2_t bakwindowxy1[MAXSETVIEW], bakwindowxy2[MAXSETVIEW];
-#ifdef USE_OPENGL
-static int32_t bakrendmode;
-#endif
 static int32_t baktile;
 
 #ifdef APPNAME
