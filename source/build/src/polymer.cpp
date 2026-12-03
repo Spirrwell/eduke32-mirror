@@ -5356,7 +5356,7 @@ static int32_t      polymer_bindmaterial(const _prmaterial *material, const int1
 
             static constexpr float factor_old = 1.f / ((2048.f * (1.07f / 1.024f) / 35.f) * material_visibility_divisor);
 
-            glUniform1f(prprogram.uniform_visibility, globalvisibility * material->visibility * r_usenewshading > 1 ? factor_new : factor_old);
+            glUniform1f(prprogram.uniform_visibility, globalvisibility * material->visibility * (r_usenewshading > 1 ? factor_new : factor_old));
         }
     }
 
