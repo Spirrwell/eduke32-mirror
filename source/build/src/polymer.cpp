@@ -277,7 +277,10 @@ static const _prprogrambit   prprogrambits[PR_BIT_COUNT] = {
         "#define PR_LIGHTING_PASS\n"
         "\n",
         // frag_prog
+        // A light pass only adds light, but its alpha must be the base pass's: the alpha test has to drop the same
+        // texels, or the see-through ones write depth and cut away whatever is drawn behind them afterwards.
         "  result = vec4(0.0, 0.0, 0.0, 1.0);\n"
+        "  float lightPassAlpha = 1.0;\n"
         "\n",
     },
     {
@@ -349,6 +352,8 @@ static const _prprogrambit   prprogrambits[PR_BIT_COUNT] = {
         "#ifndef PR_LIGHTING_PASS\n"
         "  result.rgb = mix(texelNear, texelFar, fract(shadeLookup));\n"
         "  result.a = float(colorIndex != 256.0);\n"
+        "#else\n"
+        "  lightPassAlpha = float(colorIndex != 256.0);\n"
         "#endif\n"
         "\n",
     },
@@ -404,6 +409,8 @@ static const _prprogrambit   prprogrambits[PR_BIT_COUNT] = {
         // frag_prog
         "#ifndef PR_LIGHTING_PASS\n"
         "  result *= vec4(gl_Color);\n"
+        "#else\n"
+        "  lightPassAlpha *= gl_Color.a;\n"
         "#endif\n"
         "\n",
     },
@@ -418,6 +425,8 @@ static const _prprogrambit   prprogrambits[PR_BIT_COUNT] = {
         // frag_prog
         "#ifndef PR_LIGHTING_PASS\n"
         "  result *= diffuseTexel;\n"
+        "#else\n"
+        "  lightPassAlpha *= diffuseTexel.a;\n"
         "#endif\n"
         "\n",
     },
@@ -686,6 +695,9 @@ static const _prprogrambit   prprogrambits[PR_BIT_COUNT] = {
         "                      (c_vec4_luma_709.zzzw * v_cc.z) + u_colorCorrection.wwzw,\n"
         "                      c_vec2_zero_one.xxxy) *\n"
         "               result;\n"
+        "#ifdef PR_LIGHTING_PASS\n"
+        "  gl_FragColor.a = lightPassAlpha;\n"
+        "#endif\n"
         "}\n",
     }
 };
