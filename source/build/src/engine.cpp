@@ -10211,6 +10211,11 @@ void renderDrawMasks(void)
 
     bool const isPolymost = (videoGetRenderMode() == REND_POLYMOST);
 
+#ifdef POLYMER
+    if (videoGetRenderMode() == REND_POLYMER)
+        polymer_profilemasks(1);
+#endif
+
 #ifdef DEBUG_MASK_DRAWING
     static struct {
         int16_t di;  // &32768: &32767 is tspriteptr[], else thewall[] index
@@ -10476,6 +10481,11 @@ killsprite:
             }
         }
     }
+#endif
+
+#ifdef POLYMER
+    if (videoGetRenderMode() == REND_POLYMER)
+        polymer_profilemasks(0);
 #endif
 
     videoEndDrawing();   //}}}
@@ -12130,6 +12140,10 @@ void videoNextPage(void)
         }
 
         OSD_Draw();
+#ifdef POLYMER
+        if (videoGetRenderMode() == REND_POLYMER)
+            polymer_profileframe();
+#endif
         videoShowFrame(0);
 
         videoBeginDrawing(); //{{{
