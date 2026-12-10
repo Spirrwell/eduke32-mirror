@@ -1030,6 +1030,7 @@ void G_AddGameLight(int spriteNum, int sectNum, vec3_t const &offset, int lightR
         pr_actor->lightrange = pr_actor->olightrange = pr_actor->lightmaxrange = pr_light.range = lightRange;
         pr_actor->lightang = pr_actor->olightang = pr_light.angle = s->ang;
         pr_actor->lightoffset = offset;
+        pr_actor->lightpos = pr_light.xyz;
 
         pr_actor->lightId = polymer_addlight(&pr_light);
         if (pr_actor->lightId >= 0)
@@ -1042,14 +1043,17 @@ void G_AddGameLight(int spriteNum, int sectNum, vec3_t const &offset, int lightR
     if (lightRange < pr_actor->lightmaxrange >> 1)
         pr_actor->lightmaxrange = 0;
 
-    if (lightRange > pr_actor->lightmaxrange || lightPrio != pr_light.priority || sprite[spriteNum].xyz != pr_light.xyz + offset
-        || (lightRadius && pr_light.angle != s->ang))
+    // Compare position and angle against what the light was last culled for, not against pr_light: G_InterpolateLights
+    // moves and turns pr_light every frame, so comparing against it would rebuild even static lights every tick.
+    if (lightRange > pr_actor->lightmaxrange || lightPrio != pr_light.priority || sprite[spriteNum].xyz != pr_actor->lightpos + offset
+        || (lightRadius && pr_actor->lightang != s->ang))
     {
         if (lightRange > pr_actor->lightmaxrange)
             pr_actor->lightmaxrange = lightRange;
 
         pr_light.xyz = sprite[spriteNum].xyz;
         pr_light.xyz -= offset;
+        pr_actor->lightpos = pr_light.xyz;
         pr_light.sector = sectNum;
         updatesector(pr_light.x, pr_light.y, &pr_light.sector);
         pr_light.flags.invalidate = 1;
