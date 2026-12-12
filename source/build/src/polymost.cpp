@@ -10130,6 +10130,11 @@ void polymost_initosdfuncs(void)
 
     for (i=0; i<ARRAY_SIZE(cvars_polymost); i++)
         OSD_RegisterCvar(&cvars_polymost[i], (cvars_polymost[i].flags & CVAR_FUNCPTR) ? osdcmd_cvar_set_polymost : osdcmd_cvar_set);
+
+#ifdef POLYMER
+    OSD_RegisterFunction("r_pr_profile", "r_pr_profile <frames> [warmup] [quit]: logs where Polymer's frame time goes"
+                         " (CPU/GPU per phase, work counters), then quits if [quit] is 1", polymer_osdcmd_profile);
+#endif
 }
 
 void polymost_precache(int32_t dapicnum, int32_t dapalnum, int32_t datype)

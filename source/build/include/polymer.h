@@ -367,6 +367,9 @@ void    polymer_invalidatelights(void);
 void    polymer_texinvalidate(void);
 void    polymer_definehighpalookup(uint8_t basepalnum, uint8_t palnum, char *data);
 bool    polymer_havehighpalookup(uint8_t basepalnum, uint8_t palnum);
+void    polymer_profileframe(void);
+void    polymer_profilemasks(int32_t begin);
+int     polymer_osdcmd_profile(osdcmdptr_t parm);
 
 
 extern _prsprite    *prsprites[MAXSPRITES];

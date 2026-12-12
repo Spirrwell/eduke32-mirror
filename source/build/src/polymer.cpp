@@ -10,6 +10,7 @@
 #include "engine_priv.h"
 #include "xxhash_config.h"
 #include "texcache.h"
+#include "timer.h"
 
 #define LIBTESS2_IMPLEMENTATION
 
@@ -732,6 +733,329 @@ int32_t         polymersearching;
 
 int32_t         culledface;
 
+// PROFILER
+// "r_pr_profile <frames> [warmup] [quit]" measures where Polymer's frame time goes on a fixed scene and writes one
+// summary to the log. CPU times come from the performance counter, GPU times from GL timestamp queries that are read
+// a few frames late so measuring never stalls the pipeline. Off by default; each timing hook is then one branch.
+
+enum
+{
+    PR_PROF_LIGHTS,   // polymer_updatelights
+    PR_PROF_SHADOWS,  // polymer_prepareshadows: one scene render per shadow-casting light in view
+    PR_PROF_MAIN,     // polymer_displayrooms for the player's view
+    PR_PROF_MASKS,    // top-level renderDrawMasks: sprites, models, masked walls
+    PR_PROF_PHASES
+};
+
+// Work counters; the paired ones are [main view, shadow passes].
+enum
+{
+    PR_PROF_SHADOWMAPS,
+    PR_PROF_LIGHTCOUNT,
+    PR_PROF_LIGHTREBUILDS,      // lights whose plane lists were rebuilt (flags.invalidate)
+    PR_PROF_LIGHTUNREACHABLE,   // ...of which polymer_culllight gave up on, so they stay invalidated
+    PR_PROF_SECTORINVAL,        // sectors whose geometry changed, invalidating the lights on them
+    PR_PROF_LIGHTSFLAGGED,      // light flags set by those sector changes (a light can be counted more than once)
+    PR_PROF_SECTORS,
+    PR_PROF_QUERIES = PR_PROF_SECTORS + 2,
+    PR_PROF_PLANES  = PR_PROF_QUERIES + 2,
+    PR_PROF_DRAWS   = PR_PROF_PLANES + 2,
+    PR_PROF_STATS   = PR_PROF_DRAWS + 2
+};
+
+#define PR_PROF_GPULAG      4                           // frames of GPU timestamps in flight
+#define PR_PROF_GPUQUERIES  (PR_PROF_PHASES * 2 + 1)    // begin/end per phase, then frame end
+
+static struct
+{
+    int32_t  frames, warmup, quit;      // as requested; frames == 0 means the profiler is off
+    int32_t  seen, measured;
+    bool     drewrooms;                 // this frame rendered the 3D view (not a menu or loading screen)
+    uint64_t lastframe;
+    uint64_t phasestart[PR_PROF_PHASES];
+
+    double   cpu[PR_PROF_PHASES], cpusum[PR_PROF_PHASES];
+    double   wait[2], waitsum[2];       // ms the CPU spent blocked on occlusion query results
+    int64_t  stat[PR_PROF_STATS], statsum[PR_PROF_STATS];
+    double  *frametime;                 // ms, one per measured frame
+
+    GLuint   gpuquery[PR_PROF_GPULAG][PR_PROF_GPUQUERIES];
+    uint32_t gpuissued[PR_PROF_GPULAG];
+    int32_t  gpuslot;
+    GLuint64 gpulastframe;
+    double   gpusum[PR_PROF_PHASES + 1];
+    int32_t  gpucount[PR_PROF_PHASES + 1];
+    int32_t  gpunotready;
+} prprof;
+
+static FORCE_INLINE double polymer_profms(uint64_t ticks)
+{
+    return ticks * 1000.0 / timerGetPerformanceFrequency();
+}
+
+// Shadow passes run polymer_displayrooms with a NULL mirror plane on the stack; mirrors push a real one.
+static FORCE_INLINE int polymer_profpass(void)
+{
+    return depth && !mirrors[depth - 1].plane;
+}
+
+static void polymer_profbegin(int32_t phase)
+{
+    if (!prprof.frames)
+        return;
+
+    prprof.phasestart[phase] = timerGetPerformanceCounter();
+
+    uint32_t const bit = 1u << (phase * 2);
+    if (prprof.gpuquery[0][0] && !(prprof.gpuissued[prprof.gpuslot] & bit))
+    {
+        glQueryCounter(prprof.gpuquery[prprof.gpuslot][phase * 2], GL_TIMESTAMP);
+        prprof.gpuissued[prprof.gpuslot] |= bit;
+    }
+}
+
+static void polymer_profend(int32_t phase)
+{
+    if (!prprof.frames)
+        return;
+
+    prprof.cpu[phase] += polymer_profms(timerGetPerformanceCounter() - prprof.phasestart[phase]);
+
+    if (prprof.gpuquery[0][0])
+    {
+        // re-issued if the phase runs again this frame, so the GPU span covers all of its runs
+        glQueryCounter(prprof.gpuquery[prprof.gpuslot][phase * 2 + 1], GL_TIMESTAMP);
+        prprof.gpuissued[prprof.gpuslot] |= 1u << (phase * 2 + 1);
+    }
+}
+
+static void polymer_profstop(void)
+{
+    if (prprof.gpuquery[0][0])
+        glDeleteQueries(PR_PROF_GPULAG * PR_PROF_GPUQUERIES, &prprof.gpuquery[0][0]);
+
+    DO_FREE_AND_NULL(prprof.frametime);
+    Bmemset(&prprof, 0, sizeof(prprof));
+}
+
+// Ends the current frame's timestamps, then reads the oldest slot, which the GPU finished frames ago.
+static void polymer_profreadgpu(bool measuring)
+{
+    int32_t const endq   = PR_PROF_PHASES * 2;
+    uint32_t const endbit = 1u << endq;
+
+    glQueryCounter(prprof.gpuquery[prprof.gpuslot][endq], GL_TIMESTAMP);
+    prprof.gpuissued[prprof.gpuslot] |= endbit;
+
+    int32_t const slot = prprof.gpuslot = (prprof.gpuslot + 1) % PR_PROF_GPULAG;
+    uint32_t const issued = prprof.gpuissued[slot];
+    prprof.gpuissued[slot] = 0;
+
+    if (!(issued & endbit))
+        return;
+
+    GLuint const *const q = prprof.gpuquery[slot];
+    GLint available = 0;
+    glGetQueryObjectiv(q[endq], GL_QUERY_RESULT_AVAILABLE, &available);
+
+    if (!available)
+    {
+        // never wait for it: that would add the very stall we're trying to measure
+        prprof.gpulastframe = 0;
+        prprof.gpunotready += measuring;
+        return;
+    }
+
+    GLuint64 t[PR_PROF_GPUQUERIES] = {};
+    for (int i = 0; i < PR_PROF_GPUQUERIES; i++)
+        if (issued & (1u << i))
+            glGetQueryObjectui64v(q[i], GL_QUERY_RESULT, &t[i]);
+
+    if (measuring)
+    {
+        for (int p = 0; p < PR_PROF_PHASES; p++)
+        {
+            uint32_t const pair = 3u << (p * 2);
+            if ((issued & pair) == pair)
+            {
+                prprof.gpusum[p] += (t[p * 2 + 1] - t[p * 2]) * 1e-6;
+                prprof.gpucount[p]++;
+            }
+        }
+
+        if (prprof.gpulastframe)
+        {
+            prprof.gpusum[PR_PROF_PHASES] += (t[endq] - prprof.gpulastframe) * 1e-6;
+            prprof.gpucount[PR_PROF_PHASES]++;
+        }
+    }
+
+    prprof.gpulastframe = t[endq];
+}
+
+static int polymer_profcmp(const void *a, const void *b)
+{
+    double const x = *(double const *)a, y = *(double const *)b;
+    return (x > y) - (x < y);
+}
+
+static void polymer_profreport(void)
+{
+    int32_t const n  = prprof.measured;
+    double *const ft = prprof.frametime;
+
+    double total = 0;
+    for (int i = 0; i < n; i++)
+        total += ft[i];
+
+    qsort(ft, n, sizeof(double), polymer_profcmp);
+
+    auto const pct = [&](double p) { int const i = (int)(p * n); return ft[i < n ? i : n - 1]; };
+    double const mean = total / n;
+
+    double cpu[PR_PROF_PHASES], phases = 0;
+    for (int p = 0; p < PR_PROF_PHASES; p++)
+        phases += (cpu[p] = prprof.cpusum[p] / n);
+
+    double gpu[PR_PROF_PHASES + 1];
+    for (int p = 0; p <= PR_PROF_PHASES; p++)
+        gpu[p] = prprof.gpucount[p] ? prprof.gpusum[p] / prprof.gpucount[p] : -1.0;
+
+    double s[PR_PROF_STATS];
+    for (int i = 0; i < PR_PROF_STATS; i++)
+        s[i] = (double)prprof.statsum[i] / n;
+
+    double const waitmain = prprof.waitsum[0] / n, waitshadows = prprof.waitsum[1] / n;
+
+    LOG_F(INFO, "PR profile: %d frames after %d warm-up frames at %dx%d, %.0f lights",
+          n, prprof.warmup, xdim, ydim, s[PR_PROF_LIGHTCOUNT]);
+    LOG_F(INFO, "PR profile: frame ms: mean %.2f (%.1f fps)  p50 %.2f  p95 %.2f  p99 %.2f  max %.2f",
+          mean, 1000.0 / mean, pct(0.50), pct(0.95), pct(0.99), ft[n - 1]);
+    LOG_F(INFO, "PR profile: CPU ms/frame: lights %.2f  shadows %.2f  main %.2f  masks %.2f  other %.2f"
+                "  (blocked on occlusion queries: main %.2f, shadows %.2f)",
+          cpu[PR_PROF_LIGHTS], cpu[PR_PROF_SHADOWS], cpu[PR_PROF_MAIN], cpu[PR_PROF_MASKS], mean - phases,
+          waitmain, waitshadows);
+    LOG_F(INFO, "PR profile: GPU ms/frame: shadows %.2f  main %.2f  masks %.2f  whole frame %.2f"
+                "  (%d frames sampled, %d not ready in time)",
+          gpu[PR_PROF_SHADOWS], gpu[PR_PROF_MAIN], gpu[PR_PROF_MASKS], gpu[PR_PROF_PHASES],
+          prprof.gpucount[PR_PROF_PHASES], prprof.gpunotready);
+    LOG_F(INFO, "PR profile: per frame, main view / shadow passes: sectors %.0f / %.0f  occlusion queries %.0f / %.0f"
+                "  planes %.0f / %.0f  draw calls %.0f / %.0f;  shadow maps %.2f",
+          s[PR_PROF_SECTORS], s[PR_PROF_SECTORS + 1], s[PR_PROF_QUERIES], s[PR_PROF_QUERIES + 1],
+          s[PR_PROF_PLANES], s[PR_PROF_PLANES + 1], s[PR_PROF_DRAWS], s[PR_PROF_DRAWS + 1], s[PR_PROF_SHADOWMAPS]);
+    LOG_F(INFO, "PR profile: per frame: lights rebuilt %.1f (unreachable from the player's sector, so rebuilt again"
+                " next frame: %.1f);  sectors with changed geometry %.1f, flagging lights %.1f times",
+          s[PR_PROF_LIGHTREBUILDS], s[PR_PROF_LIGHTUNREACHABLE], s[PR_PROF_SECTORINVAL], s[PR_PROF_LIGHTSFLAGGED]);
+    LOG_F(INFO, "PR profile: r_pr_lighting %d  r_pr_shadows %d  r_pr_shadowcount %d  r_pr_shadowdetail %d"
+                "  r_pr_maxlightpasses %d  r_pr_normalmapping %d  r_pr_specularmapping %d  r_pr_buckets %d",
+          pr_lighting, pr_shadows, pr_shadowcount, pr_shadowdetail, pr_maxlightpasses, pr_normalmapping,
+          pr_specularmapping, pr_buckets);
+
+    // one machine-readable line for the benchmark scripts
+    LOG_F(INFO, "PRPROFILE frames=%d mean=%.3f p50=%.3f p95=%.3f p99=%.3f max=%.3f"
+                " cpu_lights=%.3f cpu_shadows=%.3f cpu_main=%.3f cpu_masks=%.3f cpu_other=%.3f"
+                " wait_main=%.3f wait_shadows=%.3f gpu_shadows=%.3f gpu_main=%.3f gpu_masks=%.3f gpu_frame=%.3f"
+                " shadowmaps=%.2f sectors_main=%.1f sectors_shadows=%.1f queries_main=%.1f queries_shadows=%.1f"
+                " planes_main=%.1f planes_shadows=%.1f draws_main=%.1f draws_shadows=%.1f lights=%.0f"
+                " light_rebuilds=%.1f light_unreachable=%.1f sector_invalidations=%.1f lights_flagged=%.1f",
+          n, mean, pct(0.50), pct(0.95), pct(0.99), ft[n - 1],
+          cpu[PR_PROF_LIGHTS], cpu[PR_PROF_SHADOWS], cpu[PR_PROF_MAIN], cpu[PR_PROF_MASKS], mean - phases,
+          waitmain, waitshadows, gpu[PR_PROF_SHADOWS], gpu[PR_PROF_MAIN], gpu[PR_PROF_MASKS], gpu[PR_PROF_PHASES],
+          s[PR_PROF_SHADOWMAPS], s[PR_PROF_SECTORS], s[PR_PROF_SECTORS + 1], s[PR_PROF_QUERIES],
+          s[PR_PROF_QUERIES + 1], s[PR_PROF_PLANES], s[PR_PROF_PLANES + 1], s[PR_PROF_DRAWS],
+          s[PR_PROF_DRAWS + 1], s[PR_PROF_LIGHTCOUNT], s[PR_PROF_LIGHTREBUILDS], s[PR_PROF_LIGHTUNREACHABLE],
+          s[PR_PROF_SECTORINVAL], s[PR_PROF_LIGHTSFLAGGED]);
+
+    int32_t const quit = prprof.quit;
+    polymer_profstop();
+
+    if (quit)
+        OSD_Dispatch("quit");
+}
+
+// Called once per frame, right before the buffer swap.
+void polymer_profileframe(void)
+{
+    if (!prprof.frames)
+        return;
+
+    if (!prprof.gpuquery[0][0] && GLAD_GL_ARB_timer_query)
+        glGenQueries(PR_PROF_GPULAG * PR_PROF_GPUQUERIES, &prprof.gpuquery[0][0]);
+
+    uint64_t const now = timerGetPerformanceCounter();
+    bool measuring = false;
+
+    if (prprof.drewrooms)
+    {
+        measuring = prprof.seen++ >= prprof.warmup && prprof.lastframe;
+
+        if (measuring)
+        {
+            prprof.frametime[prprof.measured++] = polymer_profms(now - prprof.lastframe);
+
+            for (int p = 0; p < PR_PROF_PHASES; p++)
+                prprof.cpusum[p] += prprof.cpu[p];
+            for (int i = 0; i < 2; i++)
+                prprof.waitsum[i] += prprof.wait[i];
+            for (int i = 0; i < PR_PROF_STATS; i++)
+                prprof.statsum[i] += prprof.stat[i];
+        }
+    }
+
+    if (prprof.gpuquery[0][0])
+        polymer_profreadgpu(measuring);
+
+    Bmemset(prprof.cpu, 0, sizeof(prprof.cpu));
+    Bmemset(prprof.wait, 0, sizeof(prprof.wait));
+    Bmemset(prprof.stat, 0, sizeof(prprof.stat));
+    prprof.drewrooms = false;
+    prprof.lastframe = now;
+
+    if (prprof.measured >= prprof.frames)
+        polymer_profreport();
+}
+
+// Called at the start (begin = 1) and end of renderDrawMasks. Nested calls from shadow passes and mirrors
+// belong to those passes, so only the top level counts.
+void polymer_profilemasks(int32_t begin)
+{
+    if (!prprof.frames || depth)
+        return;
+
+    if (begin)
+        polymer_profbegin(PR_PROF_MASKS);
+    else
+        polymer_profend(PR_PROF_MASKS);
+}
+
+int polymer_osdcmd_profile(osdcmdptr_t parm)
+{
+    if (parm->numparms < 1 || parm->numparms > 3)
+        return OSDCMD_SHOWHELP;
+
+    polymer_profstop();
+
+    int32_t const frames = Batol(parm->parms[0]);
+
+    if (frames <= 0)
+    {
+        LOG_F(INFO, "PR profile: off");
+        return OSDCMD_OK;
+    }
+
+    int32_t const warmup = parm->numparms > 1 ? Batol(parm->parms[1]) : 0;
+
+    prprof.frames    = frames < 100000 ? frames : 100000;
+    prprof.warmup    = warmup > 0 ? warmup : 0;
+    prprof.quit      = parm->numparms > 2 && Batol(parm->parms[2]) != 0;
+    prprof.frametime = (double *)Xmalloc(sizeof(double) * prprof.frames);
+
+    LOG_F(INFO, "PR profile: measuring %d frames after %d warm-up frames%s", prprof.frames, prprof.warmup,
+          prprof.quit ? ", then quitting" : "");
+
+    return OSDCMD_OK;
+}
+
 // EXTERNAL FUNCTIONS
 int32_t             polymer_init(void)
 {
@@ -1119,7 +1443,13 @@ void polymer_drawrooms(int32_t daposx, int32_t daposy, int32_t daposz, fix16_t d
     pos[1] = -(float)(daposz) * (1.f/16.f);
     pos[2] = -(float)daposx;
 
+    prprof.drewrooms = true;
+
+    polymer_profbegin(PR_PROF_LIGHTS);
     polymer_updatelights();
+    polymer_profend(PR_PROF_LIGHTS);
+
+    prprof.stat[PR_PROF_LIGHTCOUNT] = lightcount;
 
 //     polymer_resetlights();
 //     if (pr_lighting)
@@ -1128,7 +1458,11 @@ void polymer_drawrooms(int32_t daposx, int32_t daposy, int32_t daposz, fix16_t d
     depth = 0;
 
     if (pr_shadows && lightcount && (pr_shadowcount > 0))
+    {
+        polymer_profbegin(PR_PROF_SHADOWS);
         polymer_prepareshadows();
+        polymer_profend(PR_PROF_SHADOWS);
+    }
 
     // hack for parallax skies
     skyhoriz = horizang;
@@ -1251,7 +1585,9 @@ void polymer_drawrooms(int32_t daposx, int32_t daposy, int32_t daposz, fix16_t d
     }
 
     // GO!
+    polymer_profbegin(PR_PROF_MAIN);
     polymer_displayrooms(dacursectnum);
+    polymer_profend(PR_PROF_MAIN);
 
     curmodelviewmatrix = rootmodelviewmatrix;
 
@@ -1944,6 +2280,7 @@ static void         polymer_displayrooms(const int16_t dacursectnum)
 
                             glGenQueries(1, &queryid[sec->wallptr + i]);
                             glBeginQuery(GL_SAMPLES_PASSED, queryid[sec->wallptr + i]);
+                            prprof.stat[PR_PROF_QUERIES + polymer_profpass()]++;
 
                             oldoverridematerial = overridematerial;
                             overridematerial = 0;
@@ -2015,9 +2352,13 @@ static void         polymer_displayrooms(const int16_t dacursectnum)
                 result = 0;
                 if (doquery && (queryid[sec->wallptr + i] != 0xFFFFFFFF))
                 {
+                    // GL_QUERY_RESULT blocks until the GPU has drawn everything queued so far
+                    uint64_t const waitstart = prprof.frames ? timerGetPerformanceCounter() : 0;
                     glGetQueryObjectiv(queryid[sec->wallptr + i],
                                            GL_QUERY_RESULT,
                                            &result);
+                    if (prprof.frames)
+                        prprof.wait[polymer_profpass()] += polymer_profms(timerGetPerformanceCounter() - waitstart);
                     glDeleteQueries(1, &queryid[sec->wallptr + i]);
                 } else if (queryid[sec->wallptr + i] == 0xFFFFFFFF)
                     result = 1;
@@ -2040,6 +2381,8 @@ static void         polymer_displayrooms(const int16_t dacursectnum)
 
         front++;
     }
+
+    prprof.stat[PR_PROF_SECTORS + polymer_profpass()] += back;
 
     polymer_emptybuckets();
 
@@ -2403,8 +2746,12 @@ static void         polymer_drawplane(_prplane* plane)
         glTexCoordPointer(2, GL_FLOAT, sizeof(_prvert), &plane->buffer->u);
     }
 
+    int const profpass = polymer_profpass();
+    prprof.stat[PR_PROF_PLANES + profpass]++;
+
     curlight = 0;
     do {
+        prprof.stat[PR_PROF_DRAWS + profpass]++;
         materialbits = polymer_bindmaterial(&plane->material, plane->lights, plane->lightcount);
         auto &prprogram = *polymer_getprogram(materialbits);
 
@@ -2935,6 +3282,7 @@ finish:
     if (wallinvalidate && needfloor != -1)
     {
         s->invalidid++;
+        prprof.stat[PR_PROF_SECTORINVAL]++;
         polymer_invalidatesectorlights(sectnum);
         polymer_computeplane(&s->floor);
         polymer_computeplane(&s->ceil);
@@ -5812,8 +6160,12 @@ static void         polymer_updatelights(void)
             if (light->radius)
                 polymer_processspotlight(light);
 
+            prprof.stat[PR_PROF_LIGHTREBUILDS]++;
+
             if (!polymer_culllight(i))
                 light->flags.invalidate = 0;
+            else
+                prprof.stat[PR_PROF_LIGHTUNREACHABLE]++;
         }
 
         if (light->flags.active) {
@@ -5950,7 +6302,10 @@ static FORCE_INLINE void polymer_invalidateplanelights(_prplane const &plane)
     while (i--)
     {
         if (((unsigned)plane.lights[i] < PR_MAXPLANELIGHTS) && (prlights[plane.lights[i]].flags.active))
+        {
             prlights[plane.lights[i]].flags.invalidate = 1;
+            prprof.stat[PR_PROF_LIGHTSFLAGGED]++;
+        }
     }
 }
 
@@ -6265,6 +6620,8 @@ static void         polymer_prepareshadows(void)
         i++;
         k++;
     }
+
+    prprof.stat[PR_PROF_SHADOWMAPS] += j;
 
     set_globalpos(gx, gy, gz);
 
