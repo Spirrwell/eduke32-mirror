@@ -2750,6 +2750,20 @@ int32_t handleevents_pollsdl(void)
 #ifdef _WIN32
                         windowsHandleFocusChange(appactive);
 #endif
+                        // It looked like the first call to SDL_GL_SetSwapInterval
+                        // from videoSetMode could be effectively ignored on Wayland,
+                        // presumably depending on when would the window be shown
+                        // in practice (even without the SDL_WINDOW_HIDDEN flag).
+                        //
+                        // As a consequence, VSync would actually remain toggled
+                        // on, EGL-side, hence leading to a full block on
+                        // SDL_GL_SwapWindow if the window was fully
+                        // covered by another window.
+                        // See: https://github.com/libsdl-org/SDL/issues/4335
+#ifdef USE_OPENGL
+                        if (sdl_context && appactive)
+                            SDL_GL_SetSwapInterval(sdlayer_getswapinterval(vsync_renderlayer));
+#endif
                         break;
 
                     case SDL_WINDOWEVENT_MOVED:
@@ -2775,6 +2789,11 @@ int32_t handleevents_pollsdl(void)
                     case SDL_WINDOWEVENT_ENTER:
                     case SDL_WINDOWEVENT_LEAVE:
                         g_mouseInsideWindow = (ev.window.event == SDL_WINDOWEVENT_ENTER);
+                        // See explanation under case SDL_WINDOWEVENT_FOCUS_GAINED
+#ifdef USE_OPENGL
+                        if (sdl_context && g_mouseInsideWindow)
+                            SDL_GL_SetSwapInterval(sdlayer_getswapinterval(vsync_renderlayer));
+#endif
                         break;
                 }
 
