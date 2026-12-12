@@ -449,7 +449,10 @@ static void         polymer_prepareshadows(void);
 // RENDER TARGETS
 static void         polymer_initrendertargets(int32_t count);
 
-#define INDICE(n) ((p->indices) ? (p->indices[(i+n)%(p->indicescount-1)]) : (((i+n)%(p->vertcount-1))))
+// The n-th corner of polymer_computeplane's triangle i. Triangles step by 3 through the indices, so i+n never wraps
+// there; "% (indicescount-1)" made a floor or ceiling with one triangle (a sector with 3 walls) read index 0 for its
+// third corner, so it never got a normal or tangent space and rendered as one flat colour with normal maps.
+#define INDICE(n) ((p->indices) ? (p->indices[(i+n)%p->indicescount]) : (((i+n)%(p->vertcount-1))))
 
 #define SWITCH_CULL_DIRECTION { culledface = (culledface == GL_FRONT) ? GL_BACK : GL_FRONT; glCullFace(culledface); }
 
