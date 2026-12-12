@@ -151,6 +151,7 @@ typedef struct
 {
     _prlight *lightptr;              // 4b/8b  aligned on 96 bytes
     vec3_t lightoffset;
+    vec3_t lightpos;                 // light position (sprite minus offset) its planes were last culled for
     int16_t lightId, lightmaxrange;  // 4b
     int16_t lightrange, olightrange;
     int16_t lightang, olightang;

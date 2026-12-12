@@ -1030,6 +1030,7 @@ void G_AddGameLight(int spriteNum, int sectNum, vec3_t const &offset, int lightR
         pr_actor->lightrange = pr_actor->olightrange = pr_actor->lightmaxrange = pr_light.range = lightRange;
         pr_actor->lightang = pr_actor->olightang = pr_light.angle = s->ang;
         pr_actor->lightoffset = offset;
+        pr_actor->lightpos = pr_light.xyz;
 
         pr_actor->lightId = polymer_addlight(&pr_light);
         if (pr_actor->lightId >= 0)
@@ -1042,14 +1043,17 @@ void G_AddGameLight(int spriteNum, int sectNum, vec3_t const &offset, int lightR
     if (lightRange < pr_actor->lightmaxrange >> 1)
         pr_actor->lightmaxrange = 0;
 
-    if (lightRange > pr_actor->lightmaxrange || lightPrio != pr_light.priority || sprite[spriteNum].xyz != pr_light.xyz + offset
-        || (lightRadius && pr_light.angle != s->ang))
+    // Compare position and angle against what the light was last culled for, not against pr_light: G_InterpolateLights
+    // moves and turns pr_light every frame, so comparing against it would rebuild even static lights every tick.
+    if (lightRange > pr_actor->lightmaxrange || lightPrio != pr_light.priority || sprite[spriteNum].xyz != pr_actor->lightpos + offset
+        || (lightRadius && pr_actor->lightang != s->ang))
     {
         if (lightRange > pr_actor->lightmaxrange)
             pr_actor->lightmaxrange = lightRange;
 
         pr_light.xyz = sprite[spriteNum].xyz;
         pr_light.xyz -= offset;
+        pr_actor->lightpos = pr_light.xyz;
         pr_light.sector = sectNum;
         updatesector(pr_light.x, pr_light.y, &pr_light.sector);
         pr_light.flags.invalidate = 1;
@@ -8758,13 +8762,18 @@ in:
                     {
                         practor[i].lightptr = &prlights[practor[i].lightId];
                         practor[i].lightrange = practor[i].olightrange = mylight.range;
+                        // G_InterpolateLights rewrites range and angle from these every frame
+                        practor[i].lightang = practor[i].olightang = mylight.angle;
                         practor[i].lightoffset = {};
                     }
                     break;
                 }
 
-                if (SHT(i) != practor[i].lightptr->range)
+                // Compare against practor, not the light: G_InterpolateLights overwrites the light's range every
+                // frame, so comparing against it would rebuild the light every tick.
+                if (SHT(i) != practor[i].lightrange)
                 {
+                    practor[i].lightrange = practor[i].olightrange = SHT(i);
                     practor[i].lightptr->range = SHT(i);
                     practor[i].lightptr->flags.invalidate = 1;
                 }
@@ -8825,6 +8834,8 @@ in:
                     {
                         practor[i].lightptr = &prlights[practor[i].lightId];
                         practor[i].lightrange = practor[i].olightrange = mylight.range;
+                        // G_InterpolateLights rewrites range and angle from these every frame
+                        practor[i].lightang = practor[i].olightang = mylight.angle;
                         // Hack in case polymer_addlight tweaked the horiz value
                         if (practor[i].lightptr->horiz != SH(i))
                             SH(i) = practor[i].lightptr->horiz;
@@ -8833,8 +8844,11 @@ in:
                     break;
                 }
 
-                if (SHT(i) != practor[i].lightptr->range)
+                // Compare range and angle against practor, not the light: G_InterpolateLights overwrites both on
+                // the light every frame, so comparing against it would rebuild the light every tick.
+                if (SHT(i) != practor[i].lightrange)
                 {
+                    practor[i].lightrange = practor[i].olightrange = SHT(i);
                     practor[i].lightptr->range = SHT(i);
                     practor[i].lightptr->flags.invalidate = 1;
                 }
@@ -8852,8 +8866,9 @@ in:
                     practor[i].lightptr->faderadius = (int16_t)(practor[i].lightptr->radius * 0.75f);
                     practor[i].lightptr->flags.invalidate = 1;
                 }
-                if (SA(i) != practor[i].lightptr->angle)
+                if (SA(i) != practor[i].lightang)
                 {
+                    practor[i].lightang = practor[i].olightang = SA(i);
                     practor[i].lightptr->angle = SA(i);
                     practor[i].lightptr->flags.invalidate = 1;
                 }
