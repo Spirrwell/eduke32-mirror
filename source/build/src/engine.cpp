@@ -8913,9 +8913,12 @@ int32_t lintersect(const int32_t originX, const int32_t originY, const int32_t o
 
     if (rayCrossLineVec == 0)
     {
-        if (originDiffCrossRay != 0 || enginecompatibilitymode != ENGINE_EDUKE32)
+        // A ray of length zero has no direction, so the test below would take it as collinear with every line and
+        // return a hit at its origin. neartag() shortens its ray to each hit, so a player standing on a tagged
+        // sector's edge would then operate whatever tagged sector or wall the search reaches next.
+        if (originDiffCrossRay != 0 || (ray.x == 0 && ray.y == 0) || enginecompatibilitymode != ENGINE_EDUKE32)
         {
-            // line segments are parallel
+            // line segments are parallel, or the first one is a point
             return 0;
         }
 
