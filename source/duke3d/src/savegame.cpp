@@ -423,7 +423,9 @@ static void sv_update_filename(char * filename, const int mapidx, const int maxp
         filename[0] = '\0';
 }
 
-static void sv_viewscreen_cleanup()
+// The active viewscreens aren't part of the saved state, so after a load the list still names the sprites of the
+// game before it (all 0 before the first level).
+static void sv_viewscreen_clearlist()
 {
     for (int vscrIndex = 0; vscrIndex < MAX_ACTIVE_VIEWSCREENS; vscrIndex++)
     {
@@ -432,6 +434,11 @@ static void sv_viewscreen_cleanup()
         g_activeVscrSprite[vscrIndex] = -1;
         g_activeVscrTile[vscrIndex] = -1;
     }
+}
+
+static void sv_viewscreen_cleanup()
+{
+    sv_viewscreen_clearlist();
 
     int spriteNum = headspritestat[STAT_STANDABLE];
     while (spriteNum >= 0)
@@ -2562,7 +2569,9 @@ static void postloadplayer(int32_t savegamep)
     //8
     // if (savegamep)  ?
     G_ResetTimers(0);
-    G_ResetViewScreenData();
+    // Not G_ResetViewScreenData(): it would reset the sprites the stale list names, which are other sprites in the
+    // loaded game, and drawing would then stamp their t_data[0] with the time. Demos load their start this way too.
+    sv_viewscreen_clearlist();
     P_SetupMiscInputSettings();
 
 #ifdef USE_STRUCT_TRACKERS
