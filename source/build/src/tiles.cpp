@@ -446,8 +446,21 @@ void artPreloadFile(buildvfs_kfd const fil, artheader_t * const local)
             continue;
         }
 
+        // The size comes from the manifest: data the file doesn't hold would be taken from the buffer's old
+        // contents, a few bytes of manifest could ask for gigabytes of buffer and compression, and a negative width
+        // times a positive height would reach kread() as a negative length
+        if (dasiz < 0 || dasiz > kfilelength(fil) - ktell(fil))
+        {
+            tileDelete(i);
+            continue;
+        }
+
         maybe_grow_buffer(&buffer, &buffersize, dasiz);
-        kread(fil, buffer, dasiz);
+        if (kread(fil, buffer, dasiz) != dasiz)
+        {
+            tileDelete(i);
+            continue;
+        }
         tileSetData(i, dasiz, buffer);
     }
 
@@ -473,8 +486,19 @@ static void artPreloadFileSafe(buildvfs_kfd const fil, artheader_t * const local
             continue;
         }
 
+        // as artPreloadFile()
+        if (dasiz < 0 || dasiz > kfilelength(fil) - ktell(fil))
+        {
+            tileSoftDelete(i);
+            continue;
+        }
+
         maybe_grow_buffer(&buffer, &buffersize, dasiz);
-        kread(fil, buffer, dasiz);
+        if (kread(fil, buffer, dasiz) != dasiz)
+        {
+            tileSoftDelete(i);
+            continue;
+        }
         tileSetDataSafe(i, dasiz, buffer);
     }
 
