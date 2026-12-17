@@ -1661,7 +1661,7 @@ int16_t             polymer_addlight(_prlight* light)
     if (lightcount >= PR_MAXLIGHTS || light->priority > pr_maxlightpriority || !pr_lighting)
         return -1;
 
-    if ((light->sector == -1) || (light->sector >= numsectors))
+    if ((unsigned)light->sector >= (unsigned)numsectors)
         return -1;
 
     lighti = 0;
