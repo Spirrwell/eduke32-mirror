@@ -1708,42 +1708,49 @@ static int32_t kgifrend(const char *kfilebuf, int32_t kfilelength,
                         intptr_t dakpframeplace, int32_t dakpbytesperline, int32_t daxres, int32_t dayres)
 {
     int32_t i, x, y, xsiz, ysiz, yinc, xend, xspan, yspan, currstr, numbitgoal;
-    int32_t lzcols, dat, blocklen, bitcnt, xoff, transcol;
+    int32_t lzcols, dat, blocklen, bitcnt, xoff, transcol, dataend = 0;
     intptr_t yoff;
     char numbits, startnumbits, chunkind, ilacefirst;
     const uint8_t *ptr, *cptr = NULL;
+    const uint8_t *const end = (uint8_t const *)&kfilebuf[kfilelength];
     int32_t daglobxoffs = 0, daglobyoffs = 0;
-
-    UNREFERENCED_PARAMETER(kfilelength);
 
     kcoltype = 3; bitdepth = 8; //For PNGOUT
 
+    if (kfilelength < 13) return -1;
     if ((kfilebuf[0] != 'G') || (kfilebuf[1] != 'I') || (kfilebuf[2] != 'F')) return -1;
     paleng = (1<<((kfilebuf[10]&7)+1));
     ptr = (uint8_t const *)&kfilebuf[13];
-    if (kfilebuf[10]&128) { cptr = ptr; ptr += paleng*3; }
+    if (kfilebuf[10]&128) { if (end-ptr < paleng*3) return -1; cptr = ptr; ptr += paleng*3; }
     transcol = -1;
-    while ((chunkind = *ptr++) == '!')
+    while (1)
     {
+        if (ptr >= end) return -1;
+        if ((chunkind = *ptr++) != '!') break;
         //! 0xf9 leng flags ? ? transcol
-        if (ptr[0] == 0xf9) { if (ptr[2]&1) transcol = (int32_t)(((uint8_t)ptr[5])); }
+        if (end-ptr < 2) return -1;
+        if ((ptr[0] == 0xf9) && (end-ptr >= 6)) { if (ptr[2]&1) transcol = (int32_t)(((uint8_t)ptr[5])); }
         ptr++;
-        do { i = *ptr++; ptr += i; }
+        do { if (ptr >= end) return -1; i = *ptr++; if (i > end-ptr) return -1; ptr += i; }
         while (i);
     }
     if (chunkind != ',') return -1;
 
+    if (end-ptr < 9) return -1;
     xoff = B_LITTLE16(B_UNBUF16(&ptr[0]));
     yoff = B_LITTLE16(B_UNBUF16(&ptr[2]));
     xspan = B_LITTLE16(B_UNBUF16(&ptr[4]));
     yspan = B_LITTLE16(B_UNBUF16(&ptr[6])); ptr += 9;
+    if ((xspan == 0) || (yspan == 0)) return -1;
     if (ptr[-1]&64) { yinc = 8; ilacefirst = 1; }
     else { yinc = 1; ilacefirst = 0; }
     if (ptr[-1]&128)
     {
         paleng = (1<<((ptr[-1]&7)+1));
+        if (end-ptr < paleng*3) return -1;
         cptr = ptr; ptr += paleng*3;
     }
+    if (!cptr) paleng = 0; //Neither a global nor a local colour table: black
 
     for (i=0; i<paleng; i++)
         palcol[i] = B_LITTLE32((((int32_t)cptr[i*3])<<16) + (((int32_t)cptr[i*3+1])<<8) + ((int32_t)cptr[i*3+2]) + 0xff000000);
@@ -1767,21 +1774,30 @@ static int32_t kgifrend(const char *kfilebuf, int32_t kfilelength,
     else
         { x = daglobxoffs+0x80000000; xend = xspan+0x80000000; }
 
+    //The LZW minimum code size: the codes are at most 12 bits, so prefix[] and suffix[] hold 1<<11 colours
+    if ((ptr >= end) || (*ptr < 1) || (*ptr > 11)) return -1;
     lzcols = (1<<(*ptr)); startnumbits = (uint8_t)((*ptr)+1); ptr++;
     for (i=lzcols-1; i>=0; i--) { suffix[i] = (uint8_t)(prefix[i] = i); }
     currstr = lzcols+2; numbits = startnumbits; numbitgoal = (lzcols<<1);
-    blocklen = *ptr++;
+    //The data blocks, up to a block of length 0 or the end of the file, whichever is first
+    blocklen = (ptr < end) ? (int32_t)*ptr++ : 0;
+    blocklen = (int32_t)min<intptr_t>(blocklen, end-ptr); if (!blocklen) dataend = 1;
     Bmemcpy(filbuffer,ptr,blocklen); ptr += blocklen;
     bitcnt = 0;
     while (1)
     {
         dat = (B_LITTLE32(B_UNBUF32(&filbuffer[bitcnt>>3]))>>(bitcnt&7)) & (numbitgoal-1);
         bitcnt += numbits;
-        if ((bitcnt>>3) > blocklen-3)
+        if (dataend)
+        {
+            if (bitcnt > (blocklen<<3)) return -1; //The data ended before the picture
+        }
+        else if ((bitcnt>>3) > blocklen-3)
         {
             B_BUF16(filbuffer, B_UNBUF16(&filbuffer[bitcnt>>3]));
             i = blocklen-(bitcnt>>3);
-            blocklen = (int32_t)*ptr++;
+            blocklen = (ptr < end) ? (int32_t)*ptr++ : 0;
+            blocklen = (int32_t)min<intptr_t>(blocklen, end-ptr); if (!blocklen) dataend = 1;
             Bmemcpy(&filbuffer[i],ptr,blocklen); ptr += blocklen;
             bitcnt &= 7; blocklen += i;
         }
@@ -1790,6 +1806,8 @@ static int32_t kgifrend(const char *kfilebuf, int32_t kfilelength,
             currstr = lzcols+2; numbits = startnumbits; numbitgoal = (lzcols<<1);
             continue;
         }
+        if (dat == lzcols+1) return 0; //End of information
+        if (dat >= currstr) return -1; //An entry that doesn't exist yet (currstr-1 is being made)
         if ((currstr == numbitgoal) && (numbits < 12))
             { numbits++; numbitgoal <<= 1; }
 
@@ -1820,7 +1838,9 @@ static int32_t kgifrend(const char *kfilebuf, int32_t kfilelength,
                     { x = daglobxoffs+0x80000000; xend = xspan+0x80000000; }
             }
         }
-        currstr++;
+        //A full table (4096 entries) stays as it is until a clear code; prefix[4097] and suffix[4096-4097] take
+        //the writes meanwhile
+        if (currstr < 4097) currstr++;
     }
 }
 
