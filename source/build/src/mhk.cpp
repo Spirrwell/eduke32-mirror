@@ -142,7 +142,7 @@ int32_t engineLoadMHK(const char *filename)
         for (i=0; legaltokens[i].text; i++) if (!Bstrcasecmp(tok, legaltokens[i].text)) break;
         cmdtokptr = script->ltextptr;
 
-        static auto ignoreThisShit = [&]()
+        auto ignoreThisShit = [&]()
         {
             LOG_F(WARNING, "%s:%d: Ignoring '%s': missing or invalid sprite number",
                             script->filename, scriptfile_getlinum(script, cmdtokptr), cmdtokptr);
