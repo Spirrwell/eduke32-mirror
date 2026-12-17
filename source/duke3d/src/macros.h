@@ -34,8 +34,20 @@ Foundation, Inc., 51 Franklin Street, Fifth Floor, Boston, MA  02110-1301, USA.
 #define SHIFTS_IS_PRESSED ( KB_KeyPressed( sc_RightShift ) || KB_KeyPressed( sc_LeftShift ) )
 
 #ifndef EDUKE32_STANDALONE
-#define RANDOMSCRAP(s, i) A_InsertSprite(s->sectnum,s->x+(krand()&255)-128,s->y+(krand()&255)-128,s->z-ZOFFSET3-(krand()&8191),\
-    SCRAP6+(krand()&15),-8,48,48,krand()&2047,(krand()&63)+64,-512-(krand()&2047),i,5)
+// krand() for the last argument first, as in GCC builds (random.h)
+#define RANDOMSCRAP(s, i)                                                                                    \
+    do                                                                                                       \
+    {                                                                                                        \
+        int32_t const scrapZvel_ = -512 - (krand() & 2047);                                                 \
+        int32_t const scrapVel_  = (krand() & 63) + 64;                                                     \
+        int32_t const scrapAng_  = krand() & 2047;                                                          \
+        int32_t const scrapTile_ = SCRAP6 + (krand() & 15);                                                 \
+        int32_t const scrapZ_    = (s)->z - ZOFFSET3 - (krand() & 8191);                                    \
+        int32_t const scrapY_    = (s)->y + (krand() & 255) - 128;                                          \
+        int32_t const scrapX_    = (s)->x + (krand() & 255) - 128;                                          \
+        A_InsertSprite((s)->sectnum, scrapX_, scrapY_, scrapZ_, scrapTile_, -8, 48, 48, scrapAng_, scrapVel_, \
+                       scrapZvel_, i, 5);                                                                    \
+    } while (0)
 #endif
 
 #define GTFLAGS(x) (g_gametypeFlags[ud.coop] & x)

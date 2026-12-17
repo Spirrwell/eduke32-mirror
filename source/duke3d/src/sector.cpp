@@ -2098,9 +2098,13 @@ void A_DamageObject_Duke3D(int spriteNum, int const dmgSrc)
         {
             for (bssize_t k=64; k>0; k--)
             {
-                int newSprite =
-                    A_InsertSprite(SECT(spriteNum), SX(spriteNum), SY(spriteNum), SZ(spriteNum) - (krand() % (48 << 8)), SCRAP3 + (krand() & 3), -8, 48, 48,
-                        krand() & 2047, (krand() & 63) + 64, -(krand() & 4095) - (sprite[spriteNum].zvel >> 2), spriteNum, 5);
+                // krand() for the last argument first, as in GCC builds (random.h)
+                int const zvel = -(krand() & 4095) - (sprite[spriteNum].zvel >> 2);
+                int const vel  = (krand() & 63) + 64;
+                int const ang  = krand() & 2047;
+                int const tile = SCRAP3 + (krand() & 3);
+                int const z    = SZ(spriteNum) - (krand() % (48 << 8));
+                int newSprite = A_InsertSprite(SECT(spriteNum), SX(spriteNum), SY(spriteNum), z, tile, -8, 48, 48, ang, vel, zvel, spriteNum, 5);
                 sprite[newSprite].pal = 8;
             }
             //        case CACTUSBROKE:
@@ -2114,7 +2118,14 @@ void A_DamageObject_Duke3D(int spriteNum, int const dmgSrc)
     case HANGLIGHT__:
     case GENERICPOLE2__:
         for (bssize_t k=6; k>0; k--)
-            A_InsertSprite(SECT(spriteNum),SX(spriteNum),SY(spriteNum),SZ(spriteNum)-ZOFFSET3,SCRAP1+(krand()&15),-8,48,48,krand()&2047,(krand()&63)+64,-(krand()&4095)-(sprite[spriteNum].zvel>>2),spriteNum,5);
+        {
+            // krand() for the last argument first, as in GCC builds (random.h)
+            int const zvel = -(krand() & 4095) - (sprite[spriteNum].zvel >> 2);
+            int const vel  = (krand() & 63) + 64;
+            int const ang  = krand() & 2047;
+            int const tile = SCRAP1 + (krand() & 15);
+            A_InsertSprite(SECT(spriteNum), SX(spriteNum), SY(spriteNum), SZ(spriteNum) - ZOFFSET3, tile, -8, 48, 48, ang, vel, zvel, spriteNum, 5);
+        }
         A_PlaySound(GLASS_HEAVYBREAK,spriteNum);
         A_DeleteSprite(spriteNum);
         return;
@@ -2133,8 +2144,15 @@ void A_DamageObject_Duke3D(int spriteNum, int const dmgSrc)
         if (sprite[dmgSrc].extra != G_DefaultActorHealthForTile(SHOTSPARK1))
         {
             for (bssize_t j=15; j>0; j--)
-                A_InsertSprite(SECT(spriteNum),SX(spriteNum),SY(spriteNum),sector[SECT(spriteNum)].floorz-ZOFFSET4-(j<<9),SCRAP1+(krand()&15),-8,64,64,
-                               krand()&2047,(krand()&127)+64,-(krand()&511)-256,spriteNum,5);
+            {
+                // krand() for the last argument first, as in GCC builds (random.h)
+                int const zvel = -(krand() & 511) - 256;
+                int const vel  = (krand() & 127) + 64;
+                int const ang  = krand() & 2047;
+                int const tile = SCRAP1 + (krand() & 15);
+                A_InsertSprite(SECT(spriteNum), SX(spriteNum), SY(spriteNum), sector[SECT(spriteNum)].floorz - ZOFFSET4 - (j << 9), tile, -8, 64,
+                               64, ang, vel, zvel, spriteNum, 5);
+            }
             A_Spawn(spriteNum,EXPLOSION2);
             A_DeleteSprite(spriteNum);
         }

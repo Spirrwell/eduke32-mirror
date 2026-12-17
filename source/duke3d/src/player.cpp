@@ -143,8 +143,11 @@ static void Proj_DoWaterTracers(vec3_t startPos, vec3_t const *endPos, int n, in
         if (sectNum < 0)
             break;
 
-        A_InsertSprite(sectNum, startPos.x, startPos.y, startPos.z, WATERBUBBLE, -32, 4 + (krand() & 3), 4 + (krand() & 3), krand() & 2047, 0, 0,
-                       g_player[0].ps->i, 5);
+        // krand() for the last argument first, as in GCC builds (random.h)
+        int const ang     = krand() & 2047;
+        int const yrepeat = 4 + (krand() & 3);
+        int const xrepeat = 4 + (krand() & 3);
+        A_InsertSprite(sectNum, startPos.x, startPos.y, startPos.z, WATERBUBBLE, -32, xrepeat, yrepeat, ang, 0, 0, g_player[0].ps->i, 5);
     }
 }
 
@@ -4086,7 +4089,11 @@ void P_FragPlayer(int playerNum)
         pPlayer->pos.z -= ZOFFSET2;
         pSprite->z -= ZOFFSET2;
 
-        pPlayer->dead_flag = (512 - ((krand() & 1) << 10) + (krand() & 255) - 512) & 2047;
+        // krand() for the right operand first, as in GCC builds (random.h): GCC evaluates this sum's right krand()
+        // first, clang its left one
+        int const tilt = krand() & 255;
+        int const side = (krand() & 1) << 10;
+        pPlayer->dead_flag = (512 - side + tilt - 512) & 2047;
 
         if (pPlayer->dead_flag == 0)
             pPlayer->dead_flag++;

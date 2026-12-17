@@ -861,8 +861,10 @@ void A_SpawnMultiple(int spriteNum, int tileNum, int spawnCnt)
 
     for (; spawnCnt>0; spawnCnt--)
     {
-        int const j = A_InsertSprite(pSprite->sectnum, pSprite->x, pSprite->y, pSprite->z - (krand() % (47 << 8)), tileNum, -32, 8,
-                               8, krand() & 2047, 0, 0, spriteNum, 5);
+        // krand() for the last argument first, as in GCC builds (random.h)
+        int const ang = krand() & 2047;
+        int const z   = pSprite->z - (krand() % (47 << 8));
+        int const j   = A_InsertSprite(pSprite->sectnum, pSprite->x, pSprite->y, z, tileNum, -32, 8, 8, ang, 0, 0, spriteNum, 5);
         A_Spawn(-1, j);
         sprite[j].cstat = krand()&12;
     }
@@ -892,9 +894,14 @@ void A_DoGuts(int spriteNum, int tileNum, int spawnCnt)
 
     for (bssize_t j=spawnCnt; j>0; j--)
     {
-        int const i = A_InsertSprite(pSprite->sectnum, pSprite->x + (krand() & 255) - 128,
-                                     pSprite->y + (krand() & 255) - 128, gutZ - (krand() & 8191), tileNum, -32, repeat.x,
-                                     repeat.y, krand() & 2047, 48 + (krand() & 31), -512 - (krand() & 2047), spriteNum, 5);
+        // krand() for the last argument first, as in GCC builds (random.h)
+        int const zvel = -512 - (krand() & 2047);
+        int const vel  = 48 + (krand() & 31);
+        int const ang  = krand() & 2047;
+        int const z    = gutZ - (krand() & 8191);
+        int const y    = pSprite->y + (krand() & 255) - 128;
+        int const x    = pSprite->x + (krand() & 255) - 128;
+        int const i    = A_InsertSprite(pSprite->sectnum, x, y, z, tileNum, -32, repeat.x, repeat.y, ang, vel, zvel, spriteNum, 5);
 
         if (PN(i) == JIBS2)
         {
@@ -1211,8 +1218,13 @@ ACTOR_STATIC void G_MoveZombieActors(void)
                         canSeePlayer = cansee(s.x, s.y, s.z, sectNum, p.x, p.y, p.z, pSectnum);
                     }
                     else
-                        canSeePlayer = cansee(pSprite->x, pSprite->y, pSprite->z - ((krand() & 31) << 8), pSprite->sectnum, pPlayer->opos.x,
-                            pPlayer->opos.y, pPlayer->opos.z - ((krand() & 31) << 8), pPlayer->cursectnum);
+                    {
+                        // krand() for the last argument first, as in GCC builds (random.h)
+                        int32_t const playerZ = pPlayer->opos.z - ((krand() & 31) << 8);
+                        int32_t const spriteZ = pSprite->z - ((krand() & 31) << 8);
+                        canSeePlayer = cansee(pSprite->x, pSprite->y, spriteZ, pSprite->sectnum, pPlayer->opos.x, pPlayer->opos.y, playerZ,
+                                              pPlayer->cursectnum);
+                    }
 
                     if (canSeePlayer)
                     {
@@ -2406,9 +2418,13 @@ crack_default:
 
             for (int k=0; k<16; k++)
             {
-                j = A_InsertSprite(SECT(spriteNum), SX(spriteNum), SY(spriteNum), SZ(spriteNum) - (krand() % (48 << 8)),
-                                   SCRAP3 + (krand() & 3), -8, 48, 48, krand() & 2047, (krand() & 63) + 64,
-                                   -(krand() & 4095) - (sprite[spriteNum].zvel >> 2), spriteNum, 5);
+                // krand() for the last argument first, as in GCC builds (random.h)
+                int const zvel = -(krand() & 4095) - (sprite[spriteNum].zvel >> 2);
+                int const vel  = (krand() & 63) + 64;
+                int const ang  = krand() & 2047;
+                int const tile = SCRAP3 + (krand() & 3);
+                int const z    = SZ(spriteNum) - (krand() % (48 << 8));
+                j = A_InsertSprite(SECT(spriteNum), SX(spriteNum), SY(spriteNum), z, tile, -8, 48, 48, ang, vel, zvel, spriteNum, 5);
 
                 sprite[j].pal = 2;
             }
@@ -3892,7 +3908,11 @@ static void P_FinishWaterChange(int const playerNum, DukePlayer_t * const pPlaye
     if (sectLotag == ST_1_ABOVE_WATER)
     {
         for (bssize_t l = 0; l < 9; l++)
-            sprite[A_Spawn(pPlayer->i, WATERBUBBLE)].z += krand() & 16383;
+        {
+            // krand() before A_Spawn(), whose spawn event may call it too, as in GCC builds (random.h)
+            int const zOffset = krand() & 16383;
+            sprite[A_Spawn(pPlayer->i, WATERBUBBLE)].z += zOffset;
+        }
     }
 }
 
@@ -4914,9 +4934,12 @@ ACTOR_STATIC void G_MoveActors(void)
 
                     for (bssize_t j = 16; j >= 0; --j)
                     {
+                        // krand() for the last argument first, as in GCC builds (random.h)
+                        int const zvel = 1024 - (krand() & 1023);
+                        int const vel  = 32 + (krand() & 63);
+                        int const ang  = krand() & 2047;
                         int32_t newSprite = A_InsertSprite(SECT(spriteNum), SX(spriteNum), SY(spriteNum), SZ(spriteNum),
-                                                           GLASSPIECES + (j % 3), -32, 36, 36, krand() & 2047, 32 + (krand() & 63),
-                                                           1024 - (krand() & 1023), spriteNum, 5);
+                                                           GLASSPIECES + (j % 3), -32, 36, 36, ang, vel, zvel, spriteNum, 5);
                         sprite[newSprite].pal = 1;
                     }
 
@@ -4957,9 +4980,13 @@ ACTOR_STATIC void G_MoveActors(void)
                     {
                         for (bssize_t x = 0; x < 8; ++x)
                         {
+                            // krand() for the last argument first, as in GCC builds (random.h)
+                            int const zvel = -(krand() & 4095) - (pSprite->zvel >> 2);
+                            int const vel  = (krand() & 63) + 64;
+                            int const ang  = krand() & 2047;
+                            int const tile = SCRAP3 + (krand() & 3);
                             int const j
-                            = A_InsertSprite(sectNum, pSprite->x, pSprite->y, pSprite->z - ZOFFSET3, SCRAP3 + (krand() & 3), -8, 48, 48,
-                                             krand() & 2047, (krand() & 63) + 64, -(krand() & 4095) - (pSprite->zvel >> 2), spriteNum, 5);
+                            = A_InsertSprite(sectNum, pSprite->x, pSprite->y, pSprite->z - ZOFFSET3, tile, -8, 48, 48, ang, vel, zvel, spriteNum, 5);
                             sprite[j].pal = 6;
                         }
 
@@ -5066,9 +5093,13 @@ ACTOR_STATIC void G_MoveActors(void)
 
                 for (bssize_t x=0; x<8; x++)
                 {
-                    int const j = A_InsertSprite(sectNum, pSprite->x, pSprite->y, pSprite->z - ZOFFSET3, SCRAP3 + (krand() & 3), -8,
-                                                 48, 48, krand() & 2047, (krand() & 63) + 64, -(krand() & 4095) - (pSprite->zvel >> 2),
-                                                 spriteNum, 5);
+                    // krand() for the last argument first, as in GCC builds (random.h)
+                    int const zvel = -(krand() & 4095) - (pSprite->zvel >> 2);
+                    int const vel  = (krand() & 63) + 64;
+                    int const ang  = krand() & 2047;
+                    int const tile = SCRAP3 + (krand() & 3);
+                    int const j
+                    = A_InsertSprite(sectNum, pSprite->x, pSprite->y, pSprite->z - ZOFFSET3, tile, -8, 48, 48, ang, vel, zvel, spriteNum, 5);
                     sprite[j].pal = 6;
                 }
                 pData[0] = GREENSLIME_DEAD;
