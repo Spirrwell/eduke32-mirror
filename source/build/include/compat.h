@@ -1370,6 +1370,20 @@ static FORCE_INLINE void engineDestroyAllocator(void)
     _sm_allocator_destroy(g_sm_heap);
 }
 
+// AddressSanitizer sees nothing of smmalloc's blocks: it keeps blocks of up to 128 bytes in pools it never poisons
+// and puts a header of its own before larger ones, inside the same malloc() block. So under ASan the X functions use
+// the C runtime's heap, which ASan watches. All of them, the aligned ones too, as code frees a block with either free
+// function; every alignment asked for is 16, which malloc() gives on 64-bit, or the page size, for speed only.
+#ifdef __SANITIZE_ADDRESS__
+# define EDUKE32_HEAP_ALLOC(size, alignment) malloc(size)
+# define EDUKE32_HEAP_REALLOC(ptr, size, alignment) realloc((ptr), (size))
+# define EDUKE32_HEAP_FREE(ptr) free(ptr)
+#else
+# define EDUKE32_HEAP_ALLOC(size, alignment) _sm_malloc(g_sm_heap, (size), (alignment))
+# define EDUKE32_HEAP_REALLOC(ptr, size, alignment) _sm_realloc(g_sm_heap, (ptr), (size), (alignment))
+# define EDUKE32_HEAP_FREE(ptr) _sm_free(g_sm_heap, (ptr))
+#endif
+
 #ifdef BITNESS64
 # define ALLOC_ALIGNMENT 16
 #else
@@ -1379,7 +1393,7 @@ static FORCE_INLINE void engineDestroyAllocator(void)
 static FORCE_INLINE char *xstrdup(const char *s)
 {
     int const len = Bstrlen(s)+1;
-    char *ptr = (char *)_sm_malloc(g_sm_heap, len, ALLOC_ALIGNMENT);
+    char *ptr = (char *)EDUKE32_HEAP_ALLOC(len, ALLOC_ALIGNMENT);
     if (EDUKE32_PREDICT_TRUE(ptr != nullptr))
     {
         Bstrcpy(ptr, s);
@@ -1392,7 +1406,7 @@ static FORCE_INLINE char *xstrdup(const char *s)
 
 static FORCE_INLINE void *xmalloc(bsize_t const size)
 {
-    void *ptr = _sm_malloc(g_sm_heap, size, ALLOC_ALIGNMENT);
+    void *ptr = EDUKE32_HEAP_ALLOC(size, ALLOC_ALIGNMENT);
     if (EDUKE32_PREDICT_TRUE(ptr != nullptr)) return ptr;
     handle_memerr(size);
     EDUKE32_UNREACHABLE_SECTION(return nullptr);
@@ -1401,7 +1415,7 @@ static FORCE_INLINE void *xmalloc(bsize_t const size)
 static FORCE_INLINE void *xcalloc(bsize_t const nmemb, bsize_t const size)
 {
     bsize_t const siz = nmemb * size;
-    void *ptr = _sm_malloc(g_sm_heap, siz, ALLOC_ALIGNMENT);
+    void *ptr = EDUKE32_HEAP_ALLOC(siz, ALLOC_ALIGNMENT);
     if (EDUKE32_PREDICT_TRUE(ptr != nullptr))
     {
         Bmemset(ptr, 0, siz);
@@ -1413,7 +1427,7 @@ static FORCE_INLINE void *xcalloc(bsize_t const nmemb, bsize_t const size)
 
 static FORCE_INLINE void *xrealloc(void * const ptr, bsize_t const size)
 {
-    void *newptr = _sm_realloc(g_sm_heap, ptr, size, ALLOC_ALIGNMENT);
+    void *newptr = EDUKE32_HEAP_REALLOC(ptr, size, ALLOC_ALIGNMENT);
 
     // According to the C Standard,
     //  - ptr == NULL makes realloc() behave like malloc()
@@ -1428,7 +1442,7 @@ static FORCE_INLINE void *xrealloc(void * const ptr, bsize_t const size)
 
 static FORCE_INLINE void *xaligned_alloc(bsize_t const alignment, bsize_t const size)
 {
-    void *ptr = _sm_malloc(g_sm_heap, size, alignment);
+    void *ptr = EDUKE32_HEAP_ALLOC(size, alignment);
     if (EDUKE32_PREDICT_TRUE(ptr != nullptr)) return ptr;
     handle_memerr(size);
     EDUKE32_UNREACHABLE_SECTION(return nullptr);
@@ -1437,7 +1451,7 @@ static FORCE_INLINE void *xaligned_alloc(bsize_t const alignment, bsize_t const 
 static FORCE_INLINE void *xaligned_calloc(bsize_t const alignment, bsize_t const count, bsize_t const size)
 {
     bsize_t const blocksize = count * size;
-    void *ptr = _sm_malloc(g_sm_heap, blocksize, alignment);
+    void *ptr = EDUKE32_HEAP_ALLOC(blocksize, alignment);
     if (EDUKE32_PREDICT_TRUE(ptr != nullptr))
     {
         Bmemset(ptr, 0, blocksize);
@@ -1447,8 +1461,8 @@ static FORCE_INLINE void *xaligned_calloc(bsize_t const alignment, bsize_t const
     EDUKE32_UNREACHABLE_SECTION(return nullptr);
 }
 
-static FORCE_INLINE void xfree(void *const ptr) { _sm_free(g_sm_heap, ptr); }
-static FORCE_INLINE void xaligned_free(void *const ptr) { _sm_free(g_sm_heap, ptr); }
+static FORCE_INLINE void xfree(void *const ptr) { EDUKE32_HEAP_FREE(ptr); }
+static FORCE_INLINE void xaligned_free(void *const ptr) { EDUKE32_HEAP_FREE(ptr); }
 #endif
 
 // jump through hoops so stuff with C linkage works
