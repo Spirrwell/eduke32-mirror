@@ -4230,6 +4230,15 @@ setvarvar:
             if (EDUKE32_PREDICT_FALSE(i < 0))
                 return 1;
 
+            // reading a file resizes the array, as resizearray does: a system array's memory isn't ours to free
+            if (tw == CON_READARRAYFROMFILE && (aGameArrays[i].flags & (GAMEARRAY_READONLY|GAMEARRAY_SYSTEM)))
+            {
+                g_errorCnt++;
+                C_ReportError(-1);
+                LOG_F(ERROR, "%s:%d: can't resize system array '%s'.", g_scriptFileName, g_lineNumber, LAST_LABEL);
+                return 1;
+            }
+
             C_GetNextValue(LABEL_DEFINE);
             continue;
 
@@ -4303,6 +4312,16 @@ setvarvar:
             i = C_GetNextGameArrayName();
             if (EDUKE32_PREDICT_FALSE(i < 0))
                 return 1;
+
+            // setarrayseq resizes the array to the sequence, as resizearray does
+            if (tw == CON_SETARRAYSEQUENCE && (aGameArrays[i].flags & (GAMEARRAY_READONLY|GAMEARRAY_SYSTEM)))
+            {
+                g_errorCnt++;
+                C_ReportError(-1);
+                LOG_F(ERROR, "%s:%d: can't resize system array '%s'.", g_scriptFileName, g_lineNumber, LAST_LABEL);
+                return 1;
+            }
+
             C_SkipComments();
 
             auto pSize = g_scriptPtr++;
