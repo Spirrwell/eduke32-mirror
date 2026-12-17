@@ -5566,7 +5566,7 @@ breakfor:
                     int const outputQuote = Gv_GetVar(*insptr++);
                     int const inputQuote  = Gv_GetVar(*insptr++);
 
-                    VM_ABORT_IF((apStrings[inputQuote] == nullptr) | (apStrings[outputQuote] == nullptr), "null quote %d", apStrings[inputQuote] ? outputQuote : inputQuote);
+                    VM_ABORT_IF(bad_quote(inputQuote) | bad_quote(outputQuote), "invalid quote %d", bad_quote(inputQuote) ? inputQuote : outputQuote);
 
                     auto &inBuf = apStrings[inputQuote];
 
@@ -5588,9 +5588,17 @@ breakfor:
 
                     argIdx = 0;
 
+                    // the text and its terminator stay inside outBuf: a %s alone can bring MAXQUOTELEN-1 characters
+                    auto const append = [&](char const *str, int len)
+                    {
+                        len = min(len, MAXQUOTELEN - 1 - outputPos);
+                        Bmemcpy(&outBuf[outputPos], str, len);
+                        outputPos += len;
+                    };
+
                     do
                     {
-                        while (inputPos < quoteLen && outputPos < MAXQUOTELEN && inBuf[inputPos] != '%')
+                        while (inputPos < quoteLen && outputPos < MAXQUOTELEN - 1 && inBuf[inputPos] != '%')
                             outBuf[outputPos++] = inBuf[inputPos++];
 
                         if (inBuf[inputPos] == '%')
@@ -5602,8 +5610,8 @@ breakfor:
                                     if (inBuf[inputPos + 1] != 'd')
                                     {
                                         // write the % and l
-                                        outBuf[outputPos++] = inBuf[inputPos - 1];
-                                        outBuf[outputPos++] = inBuf[inputPos++];
+                                        append(&inBuf[inputPos - 1], 2);
+                                        inputPos++;
                                         break;
                                     }
                                     inputPos++;
@@ -5616,9 +5624,7 @@ breakfor:
                                     char buf[16];
                                     Bsprintf(buf, "%d", arg[argIdx++]);
 
-                                    int const bufLen = Bstrlen(buf);
-                                    Bmemcpy(&outBuf[outputPos], buf, bufLen);
-                                    outputPos += bufLen;
+                                    append(buf, Bstrlen(buf));
                                     inputPos++;
                                 }
                                 break;
@@ -5628,23 +5634,28 @@ breakfor:
                                     if (argIdx >= numArgs)
                                         goto finish_qsprintf;
 
-                                    int const argLen = Bstrlen(apStrings[arg[argIdx]]);
+                                    // not VM_ABORT_IF(): without computed goto, its "continue" would continue this loop
+                                    if (EDUKE32_PREDICT_FALSE(bad_quote(arg[argIdx])))
+                                        goto qsprintf_badquote;
 
-                                    Bmemcpy(&outBuf[outputPos], apStrings[arg[argIdx]], argLen);
-                                    outputPos += argLen;
+                                    append(apStrings[arg[argIdx]], Bstrlen(apStrings[arg[argIdx]]));
                                     argIdx++;
                                     inputPos++;
                                 }
                                 break;
 
-                                default: outBuf[outputPos++] = inBuf[inputPos - 1]; break;
+                                default: append(&inBuf[inputPos - 1], 1); break;
                             }
                         }
-                    } while (inputPos < quoteLen && outputPos < MAXQUOTELEN);
+                    } while (inputPos < quoteLen && outputPos < MAXQUOTELEN - 1);
                 finish_qsprintf:
                     outBuf[outputPos] = '\0';
                     Bstrncpyz(apStrings[outputQuote], outBuf, MAXQUOTELEN);
                     dispatch();
+
+                qsprintf_badquote:
+                    CON_ERRPRINTF("invalid quote %d", arg[argIdx]);
+                    abort_after_error();
                 }
 
             vInstruction(CON_ADDLOGVAR):
