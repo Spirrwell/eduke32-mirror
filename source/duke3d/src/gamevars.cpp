@@ -140,17 +140,20 @@ int Gv_ReadSave(buildvfs_kfd kFile)
 
     char buf[32];
     char *varlabels = nullptr;
+    int32_t varLabelCount = 0;
 
     if (savedVarCount)
     {
         A_(!kread_and_test(kFile, buf, s_gv_len));
         A_(!Bmemcmp(buf, s_gamevars, s_gv_len));
 
-        int32_t varLabelCount;
         A_(!kread_and_test(kFile, &varLabelCount, sizeof(varLabelCount)));
+        A_(varLabelCount > 0 && varLabelCount <= MAXGAMEVARS);
 
         varlabels = (char *)Xcalloc(varLabelCount, MAXVARLABEL);
         A_(kdfread_LZ4(varlabels, varLabelCount * MAXVARLABEL, 1, kFile) == 1);
+        for (native_t i = 0; i < varLabelCount; i++)
+            varlabels[i * MAXVARLABEL + MAXVARLABEL - 1] = '\0';
         gamevar_t readVar;
         int32_t   varLabelIndex;
 
@@ -158,6 +161,7 @@ int Gv_ReadSave(buildvfs_kfd kFile)
         {
             A_(!kread_and_test(kFile, &varLabelIndex, sizeof(varLabelIndex)));
             A_(!kread_and_test(kFile, &readVar, sizeof(gamevar_t)));
+            A_((unsigned)varLabelIndex < (unsigned)varLabelCount);
 
             int const index = Gv_GetVarIndex(&varlabels[varLabelIndex * MAXVARLABEL]);
             if (index >= 0)
@@ -195,9 +199,12 @@ int Gv_ReadSave(buildvfs_kfd kFile)
 
         int32_t arrayLabelCount;
         A_(!kread_and_test(kFile, &arrayLabelCount, sizeof(arrayLabelCount)));
+        A_(arrayLabelCount > 0 && arrayLabelCount <= MAXGAMEARRAYS);
 
         arrlabels = (char *)Xcalloc(arrayLabelCount, MAXARRAYLABEL);
         A_(kdfread_LZ4(arrlabels, arrayLabelCount * MAXARRAYLABEL, 1, kFile) == 1);
+        for (native_t i = 0; i < arrayLabelCount; i++)
+            arrlabels[i * MAXARRAYLABEL + MAXARRAYLABEL - 1] = '\0';
 
         int32_t     arrayLabelIndex, arrayAllocSize;
         gamearray_t readArray;
@@ -207,6 +214,7 @@ int Gv_ReadSave(buildvfs_kfd kFile)
             A_(!kread_and_test(kFile, &arrayLabelIndex, sizeof(arrayLabelIndex)));
             A_(!kread_and_test(kFile, &readArray, sizeof(gamearray_t)));
             A_(!kread_and_test(kFile, &arrayAllocSize, sizeof(arrayAllocSize)));
+            A_((unsigned)arrayLabelIndex < (unsigned)arrayLabelCount);
 
             int const index = Gv_GetArrayIndex(&arrlabels[arrayLabelIndex * MAXARRAYLABEL]);
             if (index >= 0)
@@ -216,8 +224,12 @@ int Gv_ReadSave(buildvfs_kfd kFile)
                 if (readArray.size == 0)
                     continue;
 
-                if ((aGameArrays[index].flags&~(GAMEARRAY_TYPE_MASK|GAMEARRAY_RESTORE)) == (readArray.flags&~(GAMEARRAY_TYPE_MASK|GAMEARRAY_RESTORE)))
+                if (index >= 0 && (aGameArrays[index].flags&~(GAMEARRAY_TYPE_MASK|GAMEARRAY_RESTORE)) == (readArray.flags&~(GAMEARRAY_TYPE_MASK|GAMEARRAY_RESTORE)))
                 {
+                    // the conversions below read readArray.size values of arrayAllocSize / size bytes each, or as
+                    // many bits when that is 0
+                    A_(readArray.size > 0 && arrayAllocSize >= (readArray.size + 7) >> 3);
+
                     auto &writeArray = aGameArrays[index];
                     writeArray.size  = readArray.size;
                     ALIGNED_FREE_AND_NULL(writeArray.pValues);
@@ -434,6 +446,7 @@ int Gv_ReadSave(buildvfs_kfd kFile)
                 {
                     A_(!kread_and_test(kFile, &varLabelIndex, sizeof(varLabelIndex)));
                     A_(!kread_and_test(kFile, &readVar, sizeof(gamevar_t)));
+                    A_((unsigned)varLabelIndex < (unsigned)varLabelCount);
 
                     int const index = Gv_GetVarIndex(&varlabels[varLabelIndex * MAXVARLABEL]);
 
