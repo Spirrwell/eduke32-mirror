@@ -1100,8 +1100,16 @@ static int clipupdatesector(vec2_t const pos, int16_t * const sectnum, int walld
         yax_getbunches(*sectnum, &cb, &fb);
         if (cb >= 0 || fb >= 0)
         {
-            updatesector(pos.x, pos.y, sectnum);
-            return 0;
+            // updatesector() gives -1 for a point in no sector: keep the old sector then, as without TROR, or the
+            // next call reads sector[-1]
+            int16_t newsect = *sectnum;
+            updatesector(pos.x, pos.y, &newsect);
+
+            if (newsect >= 0)
+            {
+                *sectnum = newsect;
+                return 0;
+            }
         }
     }
 #endif
