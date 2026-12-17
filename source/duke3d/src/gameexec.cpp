@@ -6343,13 +6343,16 @@ breakfor:
                     int const srcArraySize = (src.flags & GAMEARRAY_VARSIZE) ? Gv_GetVar(src.size) : src.size;
                     int const destArraySize = (dest.flags & GAMEARRAY_VARSIZE) ? Gv_GetVar(dest.size) : dest.size;
 
-                    if ((srcArrayIndex > srcArraySize) | (destArrayIndex > destArraySize))
+                    VM_ABORT_IF((srcArrayIndex < 0) | (destArrayIndex < 0), "invalid index %d or %d", srcArrayIndex, destArrayIndex);
+
+                    if ((srcArrayIndex > srcArraySize) | (destArrayIndex > destArraySize) | (numElements <= 0))
                         dispatch();
 
-                    if ((srcArrayIndex + numElements) > srcArraySize)
+                    // the index is at most the size here, so these don't overflow as index + count can
+                    if (numElements > srcArraySize - srcArrayIndex)
                         numElements = srcArraySize - srcArrayIndex;
 
-                    if ((destArrayIndex + numElements) > destArraySize)
+                    if (numElements > destArraySize - destArrayIndex)
                         numElements = destArraySize - destArrayIndex;
 
                     // Switch depending on the source array type.
@@ -6361,8 +6364,10 @@ breakfor:
                     if ((src.flags & GAMEARRAY_SIZE_MASK) == (dest.flags & GAMEARRAY_SIZE_MASK)
                         && !((src.flags | dest.flags) & GAMEARRAY_BITMAP) && (srcInc & destInc) == 1)
                     {
-                        Bmemcpy(dest.pValues + destArrayIndex, src.pValues + srcArrayIndex,
-                                numElements * Gv_GetArrayElementSize(srcArray));
+                        // pValues is an intptr_t *, also for INT8 and INT16 arrays: offset in bytes
+                        size_t const elementSize = Gv_GetArrayElementSize(srcArray);
+                        Bmemcpy((char *)dest.pValues + destArrayIndex * elementSize, (char *)src.pValues + srcArrayIndex * elementSize,
+                                numElements * elementSize);
                         dispatch();
                     }
 
