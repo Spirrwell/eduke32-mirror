@@ -3183,6 +3183,10 @@ void kpzdecode(int32_t const leng, intptr_t * const pic, int32_t * const xsiz, i
 
     kpgetdim(kpzbuf, leng, xsiz, ysiz);
 
+    // the picture's bytes in an int, as the allocation and kprender()'s bytes per line count them
+    if ((*xsiz <= 0) || (*ysiz <= 0) || ((int64_t)*xsiz * *ysiz > INT32_MAX/4))
+        return;
+
     *pic = (intptr_t)Xmalloc(*ysiz * ((*xsiz)<<2));
     if (!*pic)
         return;
