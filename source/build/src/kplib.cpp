@@ -1890,13 +1890,16 @@ static int32_t kcelrend(const char *buf, int32_t fleng,
 //===============================  CEL ends ==================================
 //=============================  TARGA begins ================================
 
+static const uint8_t tgablack[4] = { 0, 0, 0, 0xff }; //Black, opaque at every pixel size
+
 static int32_t ktgarend(const char *header, int32_t fleng,
                         intptr_t dakpframeplace, int32_t dakpbytesperline, int32_t daxres, int32_t dayres)
 {
-    int32_t i = 0, x, y, pi, xi, yi, x0, x1, y0, y1, xsiz, ysiz, rlestat, colbyte, pixbyte;
+    int32_t i = 0, x, y, pi, xi, yi, x0, x1, y0, y1, xsiz, ysiz, rlestat, colbyte, pixbyte, mapfirst = 0, maplen = 0;
     intptr_t p;
 
     const uint8_t *fptr, *cptr = NULL, *nptr;
+    const uint8_t *const end = (uint8_t const *)&header[fleng];
 
     //Ugly and unreliable identification for .TGA!
     if ((fleng < 19) || (header[1]&0xfe)) return -1;
@@ -1904,16 +1907,21 @@ static int32_t ktgarend(const char *header, int32_t fleng,
     if ((header[16]&7) || (header[16] == 0) || (header[16] > 32)) return -1;
     if (header[17]&0xc0) return -1;
 
-    fptr = (uint8_t const *)&header[header[0]+18];
+    if (((uint8_t)header[0])+18 > fleng) return -1;
+    fptr = (uint8_t const *)&header[((uint8_t)header[0])+18];
     xsiz = B_LITTLE16(B_UNBUF16(&header[12])); if (xsiz <= 0) return -1;
     ysiz = B_LITTLE16(B_UNBUF16(&header[14])); if (ysiz <= 0) return -1;
     colbyte = ((((int32_t)header[16])+7)>>3);
 
     if (header[1] == 1)
     {
-        pixbyte = ((((int32_t)header[7])+7)>>3);
-        cptr = &fptr[-B_LITTLE16(B_UNBUF16(&header[3]))*pixbyte];
-        fptr += B_LITTLE16(B_UNBUF16(&header[5]))*pixbyte;
+        pixbyte = ((((int32_t)(uint8_t)header[7])+7)>>3);
+        if ((pixbyte < 1) || (pixbyte > 4)) return -1;
+        mapfirst = B_LITTLE16(B_UNBUF16(&header[3]));
+        maplen = B_LITTLE16(B_UNBUF16(&header[5]));
+        if (maplen*pixbyte > end-fptr) return -1; //The colour map must be in the file
+        cptr = fptr;
+        fptr += maplen*pixbyte;
     }
     else pixbyte = colbyte;
 
@@ -1942,12 +1950,14 @@ static int32_t ktgarend(const char *header, int32_t fleng,
         {
             if (rlestat < 128)
             {
-                if ((rlestat&127) == 127) { rlestat = (int32_t)fptr[0]; fptr++; }
+                if ((rlestat&127) == 127) { if (fptr >= end) return -1; rlestat = (int32_t)fptr[0]; fptr++; }
+                if (end-fptr < colbyte) return -1; //The data ended before the picture
                 if (header[1] == 1)
                 {
                     if (colbyte == 1) i = fptr[0];
                     else i = B_LITTLE16(B_UNBUF16(&fptr[0]));
-                    nptr = &cptr[i*pixbyte];
+                    //An index the colour map doesn't hold is drawn black (it read its colour from outside the map)
+                    nptr = ((uint32_t)(i-mapfirst) < (uint32_t)maplen) ? &cptr[(i-mapfirst)*pixbyte] : tgablack;
                 }
                 else nptr = fptr;
 
@@ -1957,7 +1967,7 @@ static int32_t ktgarend(const char *header, int32_t fleng,
                 case 2: i = B_LITTLE16(B_UNBUF16(&nptr[0]));
                     i = B_LITTLE32(((i&0x7c00)<<9) + ((i&0x03e0)<<6) + ((i&0x001f)<<3) + 0xff000000);
                     break;
-                case 3: i = (B_UNBUF32(&nptr[0])) | B_LITTLE32(0xff000000); break;
+                case 3: i = B_LITTLE32(nptr[0] + (nptr[1]<<8) + (nptr[2]<<16) + 0xff000000); break; //(3 bytes)
                 case 4: i = (B_UNBUF32(&nptr[0])); break;
                 }
                 fptr += colbyte;
@@ -1996,9 +2006,9 @@ static int32_t kbmprend(const char *buf, int32_t fleng,
     int32_t i, j, x, y, x0, x1, y0, y1, rastoff, headsiz, xsiz, ysiz, cdim, comp, cptrinc, *lptr;
     const char *cptr;
 
-    UNREFERENCED_PARAMETER(fleng);
-
+    if (fleng < 26) return -1;
     headsiz = B_UNBUF32(&buf[14]);
+    if ((headsiz < 12) || (headsiz > fleng-14)) return -1; //The header must be in the file
     if (headsiz == B_LITTLE32(12)) //OS/2 1.x (old format)
     {
         if (B_UNBUF16(&buf[22]) != B_LITTLE16(1)) return -1;
@@ -2009,24 +2019,28 @@ static int32_t kbmprend(const char *buf, int32_t fleng,
     }
     else //All newer formats...
     {
+        if (fleng < 34) return -1;
         if (B_UNBUF16(&buf[26]) != B_LITTLE16(1)) return -1;
         xsiz = B_LITTLE32(B_UNBUF32(&buf[18]));
         ysiz = B_LITTLE32(B_UNBUF32(&buf[22]));
         cdim = B_LITTLE16(B_UNBUF16(&buf[28]));
         comp = B_LITTLE32(B_UNBUF32(&buf[30]));
     }
-    if ((xsiz <= 0) || (!ysiz)) return -1;
-    //cdim must be: (1,4,8,16,24,32)
-    if (((uint32_t)(cdim-1) >= (uint32_t)32) || (!((1<<cdim)&0x1010113))) return -1;
+    if ((xsiz <= 0) || (!ysiz) || (ysiz == INT32_MIN)) return -1;
+    if ((cdim != 1) && (cdim != 4) && (cdim != 8) && (cdim != 16) && (cdim != 24) && (cdim != 32)) return -1;
     if ((comp != 0) && (comp != 3)) return -1;
 
     rastoff = B_LITTLE32(B_UNBUF32(&buf[10]));
+    //The rows must be in the file (the last one may lack its padding)
+    int64_t const rowbytes = ((((int64_t)xsiz*cdim)+31)>>3)&~3;
+    if ((rastoff < 0) || (rastoff > fleng) ||
+        (rowbytes*(klabs(ysiz)-1) + ((((int64_t)xsiz*cdim)+7)>>3) > fleng-rastoff)) return -1;
 
     if (cdim < 16)
     {
         if (cdim == 2) { palcol[0] = 0xffffffff; palcol[1] = B_LITTLE32(0xff000000); }
         if (headsiz == B_LITTLE32(12)) j = 3; else j = 4;
-        for (i=0,cptr=&buf[headsiz+14]; cptr<&buf[rastoff]; i++,cptr+=j)
+        for (i=0,cptr=&buf[headsiz+14]; (i<256) && (cptr<&buf[rastoff]) && (&buf[fleng]-cptr >= 4); i++,cptr+=j)
             palcol[i] = ((B_UNBUF32(&cptr[0]))|B_LITTLE32(0xff000000));
         kcoltype = 3; bitdepth = (int8_t)cdim; paleng = i; //For PNGOUT
     }
@@ -2040,6 +2054,7 @@ static int32_t kbmprend(const char *buf, int32_t fleng,
         }
         if (comp == 3) //BI_BITFIELD (RGB masks)
         {
+            if (headsiz+26 > fleng) return -1;
             for (i=0; i<3; i++)
             {
                 j = B_UNBUF32(&buf[headsiz+(i<<2)+14]);
@@ -2063,7 +2078,7 @@ static int32_t kbmprend(const char *buf, int32_t fleng,
         palcol[5] = (-(1<<(8-palcol[5]))&0x000000ff);
     }
 
-    cptrinc = (((xsiz*cdim+31)>>3)&~3); cptr = &buf[rastoff];
+    cptrinc = (int32_t)rowbytes; cptr = &buf[rastoff];
     if (ysiz < 0) { ysiz = -ysiz; }
     else { cptr = &cptr[(ysiz-1)*cptrinc]; cptrinc = -cptrinc; }
 
@@ -2086,7 +2101,10 @@ static int32_t kbmprend(const char *buf, int32_t fleng,
                               (klrotl(i,palcol[1])&palcol[4]) +
                               (klrotl(i,palcol[2])&palcol[5]) + B_LITTLE32(0xff000000);
                 } break;
-        case 24: for (x=x0; x<x1; x++) lptr[x] = ((B_UNBUF32(&cptr[x*3]))|B_LITTLE32(0xff000000)); break;
+        case 24: for (x=x0; x<x1; x++) //(3 bytes, so the last pixel of a row without padding is in the file)
+                    lptr[x] = B_LITTLE32((uint8_t)cptr[x*3] + ((uint8_t)cptr[x*3+1]<<8) + ((uint8_t)cptr[x*3+2]<<16) +
+                                         0xff000000);
+                break;
         case 32: for (x=x0; x<x1; x++)
                 {
                     i = (B_UNBUF32(&cptr[x<<2]));
@@ -2109,7 +2127,9 @@ static int32_t kpcxrend(const char *buf, int32_t fleng,
     intptr_t p,i;
     uint8_t c;
     uint8_t const *cptr;
+    uint8_t const *const end = (uint8_t const *)&buf[fleng];
 
+    if (fleng < 128) return -1;
     if (B_UNBUF32(buf) != B_LITTLE32(0x0801050au)) return -1;
     xsiz = B_LITTLE16(B_UNBUF16(&buf[ 8]))-B_LITTLE16(B_UNBUF16(&buf[4]))+1; if (xsiz <= 0) return -1;
     ysiz = B_LITTLE16(B_UNBUF16(&buf[10]))-B_LITTLE16(B_UNBUF16(&buf[6]))+1; if (ysiz <= 0) return -1;
@@ -2119,6 +2139,7 @@ static int32_t kpcxrend(const char *buf, int32_t fleng,
     if (nplanes == 1)
     {
         //if (buf[fleng-769] != 12) return -1; //Some PCX are buggy!
+        if (fleng < 128+768) return -1; //The palette: the last 768 bytes, after the header
         cptr = (uint8_t const *)&buf[fleng-768];
         for (i=0; i<256; i++)
         {
@@ -2153,7 +2174,8 @@ static int32_t kpcxrend(const char *buf, int32_t fleng,
     {
         do
         {
-            c = *cptr++; if (c < 192) i = 1; else { i = (c&63); c = *cptr++; }
+            if (cptr >= end) return -1; //The data ended before the picture
+            c = *cptr++; if (c < 192) i = 1; else { if (cptr >= end) return -1; i = (c&63); c = *cptr++; }
             j = palcol[(int32_t)c];
             for (; i; i--)
             {
@@ -2168,7 +2190,8 @@ static int32_t kpcxrend(const char *buf, int32_t fleng,
     {
         do
         {
-            c = *cptr++; if (c < 192) i = 1; else { i = (c&63); c = *cptr++; }
+            if (cptr >= end) return -1; //The data ended before the picture
+            c = *cptr++; if (c < 192) i = 1; else { if (cptr >= end) return -1; i = (c&63); c = *cptr++; }
             for (; i; i--)
             {
                 if ((uint32_t)y < (uint32_t)dayres)
@@ -2360,6 +2383,7 @@ void kpgetdim(const char *buf, int32_t leng, int32_t *xsiz, int32_t *ysiz)
         }
         else if ((ubuf[0] == 'B') && (ubuf[1] == 'M')) //.BMP
         {
+            if (leng < 28) return;
             if (B_UNBUF32(&buf[14]) == B_LITTLE32(12u)) //OS/2 1.x (old format)
             {
                 if (B_UNBUF16(&buf[22]) != B_LITTLE16(1)) return;
@@ -2406,6 +2430,7 @@ int32_t kprender(const char *buf, int32_t leng, intptr_t frameptr, int32_t bpl,
 {
     uint8_t const *ubuf = (uint8_t const *)buf;
 
+    if (leng < 16) return -1; //(as kpgetdim())
     paleng = 0; bakcol = 0; numhufblocks = zlibcompflags = 0; filtype = -1;
 
     if (B_UNBUF16(&ubuf[0]) == B_LITTLE16(0x5089)) //.PNG
