@@ -2868,6 +2868,48 @@ DO_DEFSTATE:
             arrayFlags = g_scriptPtr[-1];
             g_scriptPtr--;
 
+            // a script names only these (the GAMEARRAY_ labels); the other flags are the engine's own and change
+            // how the array is stored: GAMEARRAY_SYSTEM skips the allocation, GAMEARRAY_STRIDE2 doubles the index
+            uint32_t const userFlags = GAMEARRAY_RESTORE | GAMEARRAY_TYPE_MASK;
+
+            if (EDUKE32_PREDICT_FALSE(arrayFlags & ~userFlags))
+            {
+                g_warningCnt++;
+                C_ReportError(-1);
+                LOG_F(WARNING, "%s:%d: array '%s': ignored flags 0x%x.", g_scriptFileName, g_lineNumber, arrayName,
+                      arrayFlags & ~userFlags);
+                arrayFlags &= userFlags;
+            }
+
+            switch (arrayFlags & GAMEARRAY_TYPE_MASK)
+            {
+                case 0:
+                case GAMEARRAY_INT16:
+                case GAMEARRAY_INT8:
+                case GAMEARRAY_UINT16:
+                case GAMEARRAY_UINT8:
+                case GAMEARRAY_BITMAP:
+                    break;
+                default:
+                    // the element size and the reads disagree: a bitmap read as 64-bit values, a size of 0
+                    g_errorCnt++;
+                    C_ReportError(-1);
+                    LOG_F(ERROR, "%s:%d: array '%s': invalid combination of types 0x%x.", g_scriptFileName, g_lineNumber,
+                          arrayName, arrayFlags & GAMEARRAY_TYPE_MASK);
+                    arrayFlags &= ~GAMEARRAY_TYPE_MASK;
+                    break;
+            }
+
+            // Gv_NewArray() allocates the size in bytes as an int
+            if (EDUKE32_PREDICT_FALSE(g_scriptPtr[-1] < 0 || g_scriptPtr[-1] > INT32_MAX / (int32_t)sizeof(intptr_t)))
+            {
+                g_errorCnt++;
+                C_ReportError(-1);
+                LOG_F(ERROR, "%s:%d: array '%s': invalid size %d.", g_scriptFileName, g_lineNumber, arrayName,
+                      (int32_t)g_scriptPtr[-1]);
+                g_scriptPtr[-1] = 0;
+            }
+
             Gv_NewArray(arrayName, NULL, g_scriptPtr[-1], arrayFlags);
 
             g_scriptPtr -= 2; // no need to save in script...
@@ -4188,6 +4230,15 @@ setvarvar:
             if (EDUKE32_PREDICT_FALSE(i < 0))
                 return 1;
 
+            // reading a file resizes the array, as resizearray does: a system array's memory isn't ours to free
+            if (tw == CON_READARRAYFROMFILE && (aGameArrays[i].flags & (GAMEARRAY_READONLY|GAMEARRAY_SYSTEM)))
+            {
+                g_errorCnt++;
+                C_ReportError(-1);
+                LOG_F(ERROR, "%s:%d: can't resize system array '%s'.", g_scriptFileName, g_lineNumber, LAST_LABEL);
+                return 1;
+            }
+
             C_GetNextValue(LABEL_DEFINE);
             continue;
 
@@ -4261,6 +4312,16 @@ setvarvar:
             i = C_GetNextGameArrayName();
             if (EDUKE32_PREDICT_FALSE(i < 0))
                 return 1;
+
+            // setarrayseq resizes the array to the sequence, as resizearray does
+            if (tw == CON_SETARRAYSEQUENCE && (aGameArrays[i].flags & (GAMEARRAY_READONLY|GAMEARRAY_SYSTEM)))
+            {
+                g_errorCnt++;
+                C_ReportError(-1);
+                LOG_F(ERROR, "%s:%d: can't resize system array '%s'.", g_scriptFileName, g_lineNumber, LAST_LABEL);
+                return 1;
+            }
+
             C_SkipComments();
 
             auto pSize = g_scriptPtr++;
