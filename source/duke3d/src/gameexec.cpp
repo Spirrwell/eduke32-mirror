@@ -2584,7 +2584,7 @@ GAMEEXEC_STATIC void VM_Execute(int vm_execution_depth /*= false*/)
                     auto const &playerLabel = PlayerLabels[(tw = *insptr++)];
                     int const   lParm2      = (playerLabel.flags & LABEL_HASPARM2) ? Gv_GetVar(*insptr++) : 0;
 
-                    VM_ABORT_IF(((unsigned)playerNum >= MAXPLAYERS) | ((unsigned)lParm2 > (unsigned)playerLabel.maxParm2),
+                    VM_ABORT_IF(((unsigned)playerNum >= MAXPLAYERS) | ((playerLabel.flags & LABEL_HASPARM2) && (unsigned)lParm2 >= (unsigned)playerLabel.maxParm2),
                               "%s[%d] invalid for player %d", playerLabel.name, lParm2, playerNum);
 
                     VM_SetPlayer(playerNum, tw, lParm2, Gv_GetVar(*insptr++));
@@ -2598,7 +2598,7 @@ GAMEEXEC_STATIC void VM_Execute(int vm_execution_depth /*= false*/)
                     auto const &playerLabel = PlayerLabels[(tw = *insptr++)];
                     int const   lParm2      = (playerLabel.flags & LABEL_HASPARM2) ? Gv_GetVar(*insptr++) : 0;
 
-                    VM_ABORT_IF(((unsigned)playerNum >= MAXPLAYERS) | ((unsigned)lParm2 > (unsigned)playerLabel.maxParm2),
+                    VM_ABORT_IF(((unsigned)playerNum >= MAXPLAYERS) | ((playerLabel.flags & LABEL_HASPARM2) && (unsigned)lParm2 >= (unsigned)playerLabel.maxParm2),
                               "%s[%d] invalid for player %d", playerLabel.name, lParm2, playerNum);
 
                     Gv_SetVar(*insptr++, VM_GetPlayer(playerNum, tw, lParm2));
@@ -2732,7 +2732,7 @@ GAMEEXEC_STATIC void VM_Execute(int vm_execution_depth /*= false*/)
                     auto const &actorLabel = ActorLabels[(tw = *insptr++)];
                     int const   lParm2     = (actorLabel.flags & LABEL_HASPARM2) ? Gv_GetVar(*insptr++) : 0;
 
-                    VM_ABORT_IF(((unsigned)spriteNum >= MAXSPRITES) | ((unsigned)lParm2 > (unsigned)actorLabel.maxParm2),
+                    VM_ABORT_IF(((unsigned)spriteNum >= MAXSPRITES) | ((actorLabel.flags & LABEL_HASPARM2) && (unsigned)lParm2 >= (unsigned)actorLabel.maxParm2),
                               "%s[%d] invalid for sprite %d", actorLabel.name, lParm2, spriteNum);
 
                     VM_SetSprite(spriteNum, tw, lParm2, Gv_GetVar(*insptr++));
@@ -2746,7 +2746,7 @@ GAMEEXEC_STATIC void VM_Execute(int vm_execution_depth /*= false*/)
                     auto const &actorLabel = ActorLabels[(tw = *insptr++)];
                     int const   lParm2     = (actorLabel.flags & LABEL_HASPARM2) ? Gv_GetVar(*insptr++) : 0;
 
-                    VM_ABORT_IF(((unsigned)spriteNum >= MAXSPRITES) | ((unsigned)lParm2 > (unsigned)actorLabel.maxParm2),
+                    VM_ABORT_IF(((unsigned)spriteNum >= MAXSPRITES) | ((actorLabel.flags & LABEL_HASPARM2) && (unsigned)lParm2 >= (unsigned)actorLabel.maxParm2),
                               "%s[%d] invalid for sprite %d", actorLabel.name, lParm2, spriteNum);
 
                     Gv_SetVar(*insptr++, VM_GetSprite(spriteNum, tw, lParm2));
@@ -5654,6 +5654,13 @@ breakfor:
         CON_ERRPRINTF("index %d exceeds limit of %d", index, upper); \
         abort_after_error();                                         \
     }
+
+#define AL_CHECK_PARM2(label)                                                                         \
+    if (EDUKE32_PREDICT_FALSE((label).flags & LABEL_HASPARM2 && (unsigned)secondaryIndex >= (unsigned)(label).maxParm2)) \
+    {                                                                                                 \
+        CON_ERRPRINTF("index %d exceeds limit of %d", secondaryIndex, (label).maxParm2);              \
+        abort_after_error();                                                                          \
+    }
                 insptr++;
                 {
                     unsigned int const lVarID = *insptr;
@@ -5716,6 +5723,7 @@ breakfor:
                                     if (structType == STRUCT_SPRITE)
                                     {
                                         secondaryIndex = (ActorLabels[labelNum].flags & LABEL_HASPARM2) ? Gv_GetVar(*insptr++, vm.spriteNum, vm.playerNum) : -1;
+                                        AL_CHECK_PARM2(ActorLabels[labelNum]);
                                         returnValue = VM_GetSprite(index, labelNum, (secondaryIndex < 0) ? 0: secondaryIndex);
                                     }
                                     else
@@ -5773,6 +5781,7 @@ breakfor:
                                     if (structType == STRUCT_PLAYER)
                                     {
                                         secondaryIndex = (PlayerLabels[labelNum].flags & LABEL_HASPARM2) ? Gv_GetVar(*insptr++, vm.spriteNum, vm.playerNum) : -1;
+                                        AL_CHECK_PARM2(PlayerLabels[labelNum]);
                                         returnValue = VM_GetPlayer(index, labelNum, (secondaryIndex < 0) ? 0: secondaryIndex);
                                     }
                                     else returnValue = VM_GetStruct(PlayerLabels[labelNum].flags, (intptr_t *)((intptr_t)&g_player[index].ps[0] + PlayerLabels[labelNum].offset));
