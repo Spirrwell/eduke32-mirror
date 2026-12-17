@@ -780,6 +780,14 @@ static int32_t defsparser(scriptfile *script)
             {
                 if (!check_tile("artfile", tile, script, cmdtokptr))
                 {
+                    if (EDUKE32_PREDICT_FALSE(tile + local.numtiles > MAXUSERTILES))
+                    {
+                        LOG_F(ERROR, "%s:%d: artfile: %s's %d tiles don't fit from tile %d", script->filename,
+                              scriptfile_getlinum(script,cmdtokptr), fn, local.numtiles, tile);
+                        kclose(fil);
+                        break;
+                    }
+
                     local.tilestart = tile;
                     local.tileend = tile + local.numtiles - 1;
                 }

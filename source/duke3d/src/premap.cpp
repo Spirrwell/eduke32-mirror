@@ -51,7 +51,7 @@ static void tloadtile(int tilenume, int type)
 
     if ((picanm[tilenume].sf & PICANM_ANIMTYPE_MASK) == PICANM_ANIMTYPE_BACK)
     {
-        firstTile = tilenume - picanm[tilenume].num;
+        firstTile = max(tilenume - picanm[tilenume].num, 0);
         lastTile  = tilenume;
     }
     else

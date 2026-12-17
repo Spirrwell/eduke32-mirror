@@ -2500,7 +2500,8 @@ int32_t animateoffs(int const tilenum)
         }
         break;
         case PICANM_ANIMTYPE_FWD: offs = i % (animnum + 1); break;
-        case PICANM_ANIMTYPE_BACK: offs = -(i % (animnum + 1)); break;
+        // tile 0 is as far back as an animation goes: an ART file or a DEF can animate a low tile further back
+        case PICANM_ANIMTYPE_BACK: offs = -min(i % (animnum + 1), tilenum); break;
     }
 
     return offs;
