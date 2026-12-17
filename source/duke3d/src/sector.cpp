@@ -729,7 +729,8 @@ void G_OperateSectors(int sectNum, int spriteNum)
 
     case ST_15_WARP_ELEVATOR://Warping elevators
 
-        if (sprite[spriteNum].picnum != APLAYER)
+        // only a player rides one; CON's operatesectors and activatebysector can pass -1
+        if ((unsigned)spriteNum >= MAXSPRITES || sprite[spriteNum].picnum != APLAYER)
             return;
 
         for (SPRITES_OF_SECT(sectNum, i))

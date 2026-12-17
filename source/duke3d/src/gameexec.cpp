@@ -3767,6 +3767,8 @@ breakfor:
                     {
                         int const wallNum   = Gv_GetVar(*insptr++);
                         int const numShards = Gv_GetVar(*insptr++);
+                        // a negative wall spawns the glass at the actor
+                        VM_ABORT_IF(wallNum >= numwalls, "invalid wall %d", wallNum);
                         A_SpawnWallGlass(vm.spriteNum, wallNum, numShards);
                     }
 #else
@@ -3785,6 +3787,7 @@ breakfor:
                     {
                         int const wallNum   = Gv_GetVar(*insptr++);
                         int const numShards = Gv_GetVar(*insptr++);
+                        VM_ABORT_IF(wallNum >= numwalls, "invalid wall %d", wallNum);
                         A_SpawnRandomGlass(vm.spriteNum, wallNum, numShards);
                     }
 #else
@@ -3803,6 +3806,7 @@ breakfor:
                     {
                         int const sectNum   = Gv_GetVar(*insptr++);
                         int const numShards = Gv_GetVar(*insptr++);
+                        VM_ABORT_IF((unsigned)sectNum >= (unsigned)numsectors, "invalid sector %d", sectNum);
                         A_SpawnCeilingGlass(vm.spriteNum, sectNum, numShards);
                     }
 #else
@@ -3934,6 +3938,8 @@ breakfor:
                     VM_ABORT_IF((unsigned)sectNum >= MAXSECTORS, "invalid sector %d", sectNum);
 
                     int const spriteNum = Gv_GetVar(*insptr++);
+                    // -1 is no sprite: A_CallSound() then plays from the sector's sound sprite
+                    VM_ABORT_IF(spriteNum < -1 || spriteNum >= MAXSPRITES, "invalid sprite %d", spriteNum);
 
                     G_ActivateBySector(sectNum, spriteNum);
                     dispatch();
@@ -3946,6 +3952,7 @@ breakfor:
                     VM_ABORT_IF((unsigned)sectNum >= MAXSECTORS, "invalid sector %d", sectNum);
 
                     int const spriteNum = Gv_GetVar(*insptr++);
+                    VM_ABORT_IF(spriteNum < -1 || spriteNum >= MAXSPRITES, "invalid sprite %d", spriteNum);
 
                     G_OperateSectors(sectNum, spriteNum);
                     dispatch();
@@ -4145,7 +4152,7 @@ breakfor:
                     VM_ABORT_IF(bad_quote(quoteIndex), "invalid quote %d", quoteIndex);
                     VM_ABORT_IF((unsigned)gameFunc >= NUMGAMEFUNCTIONS, "invalid function %d", gameFunc);
 
-                    if (funcPos < 2)
+                    if ((unsigned)funcPos < 2)
                         Bstrcpy(tempbuf, KB_ScanCodeToString(ud.config.KeyboardKeys[gameFunc][funcPos]));
                     else
                     {
@@ -4554,14 +4561,29 @@ breakfor:
                 {
                     int32_t params[4];
                     Gv_FillWithVars(params);
+                    VM_ABORT_IF((unsigned)params[0] >= (unsigned)numsectors, "invalid sector %d", params[0]);
                     aGameVars[g_returnVarID].global = nextsectorneighborz(params[0], params[1], params[2], params[3]);
                 }
                 dispatch();
 
             vInstruction(CON_MOVESECTOR):
                 insptr++;
-                A_MoveSector(Gv_GetVar(*insptr++));
-                dispatch();
+                {
+                    int const spriteNum = Gv_GetVar(*insptr++);
+
+                    VM_ABORT_IF((unsigned)spriteNum >= MAXSPRITES || (unsigned)sprite[spriteNum].sectnum >= (unsigned)numsectors,
+                                "invalid sprite %d", spriteNum);
+
+                    // A_MoveSector() moves each wall of the sprite's sector to a point of g_origins[], from the sprite's T2 on
+                    int const originIdx = T2(spriteNum);
+                    int const numWalls  = sector[sprite[spriteNum].sectnum].wallnum;
+
+                    VM_ABORT_IF((unsigned)originIdx > MAXANIMPOINTS || numWalls > MAXANIMPOINTS - originIdx,
+                                "invalid origin %d for sprite %d", originIdx, spriteNum);
+
+                    A_MoveSector(spriteNum);
+                    dispatch();
+                }
 
             vInstruction(CON_TIME): insptr += 2; dispatch();
 
