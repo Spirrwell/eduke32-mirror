@@ -1348,6 +1348,10 @@ static int32_t defsparser(scriptfile *script)
                 LOG_F(ERROR, "%s:%d: definemodelanim: invalid end frame name",
                            script->filename, scriptfile_getlinum(script,cmdtokptr));
                 break;
+            case -4:
+                LOG_F(ERROR, "%s:%d: definemodelanim: end frame before start frame",
+                           script->filename, scriptfile_getlinum(script,cmdtokptr));
+                break;
             }
 #endif
         }
@@ -1670,6 +1674,10 @@ static int32_t defsparser(scriptfile *script)
                         break;
                     case -3:
                         LOG_F(ERROR, "%s:%d: model: invalid end frame name", script->filename, scriptfile_getlinum(script,animtokptr));
+                        model_ok = 0;
+                        break;
+                    case -4:
+                        LOG_F(ERROR, "%s:%d: model: end frame before start frame", script->filename, scriptfile_getlinum(script,animtokptr));
                         model_ok = 0;
                         break;
                     }

@@ -366,6 +366,8 @@ int32_t md_defineanimation(int32_t modelid, const char *framestart, const char *
     //find index of finish frame which must trail start frame
     i = framename2index((mdmodel_t *)m,frameend);
     if (i == m->numframes) return -3;
+    // The animation's length, end + 1 - start frames, divides its time when it is drawn
+    if (i < ma.startframe) return -4;
     ma.endframe = i;
 
     ma.fpssc = fpssc;
