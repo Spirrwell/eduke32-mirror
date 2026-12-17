@@ -1835,6 +1835,12 @@ int32_t sv_loadheader(buildvfs_kfd fil, int32_t spot, savehead_t *h)
         return -1;
     }
 
+    // The strings are written with Bstrncpyz(), so a file that is a savegame has a terminator in each; the menus and
+    // the checks below read them as C strings.
+    h->savename[sizeof(h->savename) - 1]     = '\0';
+    h->boardfn[sizeof(h->boardfn) - 1]       = '\0';
+    h->scriptname[sizeof(h->scriptname) - 1] = '\0';
+
     if (Bmemcmp(h->headerstr, "E32SAVEGAME", 11))
     {
         char headerCstr[sizeof(h->headerstr) + 1];
@@ -2113,7 +2119,7 @@ void sv_prepareactors(actor_t * const actor)
     {
         auto &a = actor[i];
 
-        if (sv_checkoffset(AC_MOVE_ID(a.t_data), CON_MOVE, 3))
+        if (sv_checkoffset(AC_MOVE_ID(a.t_data), CON_MOVE, 2))
         {
             int const index = sv_findlabelindex(AC_MOVE_ID(a.t_data), LABEL_MOVE | LABEL_DEFINE);
             Bassert(index != -1);
@@ -2172,7 +2178,7 @@ void sv_restoreactors(actor_t * const actor)
                 OSD_Printf("couldn't find savegame label %s\n", &savegame_labels[AC_ACTION_ID(a.t_data) << 6]);
 
                 if (G_TileHasActor(s->picnum))
-                    AC_ACTION_ID(a.t_data) = g_tile[s->picnum].execPtr[2];
+                    AC_ACTION_ID(a.t_data) = g_tile[s->picnum].execPtr[1];
 
                 AC_ACTION_COUNT(a.t_data) = 0;
                 AC_CURFRAME(a.t_data)     = 0;
