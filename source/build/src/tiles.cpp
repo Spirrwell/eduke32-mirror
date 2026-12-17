@@ -395,14 +395,15 @@ void tileConvertAnimFormat(int32_t const picnum, uint32_t const picanmdisk)
 
 void artReadManifest(buildvfs_kfd const fil, artheader_t * const local)
 {
-    int16_t *tilesizx = (int16_t *) Xmalloc(local->numtiles * sizeof(int16_t));
-    int16_t *tilesizy = (int16_t *) Xmalloc(local->numtiles * sizeof(int16_t));
-    kread(fil, tilesizx, local->numtiles*sizeof(int16_t));
-    kread(fil, tilesizy, local->numtiles*sizeof(int16_t));
+    int32_t const sizbytes = local->numtiles * sizeof(int16_t);
+    int16_t *tilesizx = (int16_t *) Xmalloc(sizbytes);
+    int16_t *tilesizy = (int16_t *) Xmalloc(sizbytes);
+    // a file cut short leaves the tiles it doesn't describe empty, as if their sizes were 0
+    bool const complete = kread(fil, tilesizx, sizbytes) == sizbytes && kread(fil, tilesizy, sizbytes) == sizbytes;
 
     local->tileread = (uint8_t*)Xcalloc(1, bitmap_size(local->numtiles));
 
-    for (bssize_t i=local->tilestart; i<=local->tileend; i++)
+    for (bssize_t i=local->tilestart; complete && i<=local->tileend; i++)
     {
         int32_t const localIndex = i - local->tilestart;
         int16_t const tilex = B_LITTLE16(tilesizx[localIndex]);
@@ -410,7 +411,8 @@ void artReadManifest(buildvfs_kfd const fil, artheader_t * const local)
         int32_t const dasiz = tilex * tiley;
 
         uint32_t picanmdisk;
-        kread(fil, &picanmdisk, sizeof(uint32_t));
+        if (kread(fil, &picanmdisk, sizeof(uint32_t)) != sizeof(uint32_t))
+            break;
 
         if (dasiz == 0)
             continue;
