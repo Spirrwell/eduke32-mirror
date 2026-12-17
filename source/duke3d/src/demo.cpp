@@ -172,7 +172,10 @@ void G_OpenDemoWrite(void)
     do
     {
         if (demonum == MAXDEMOS)
-            return;
+        {
+            LOG_F(ERROR, "Couldn't start demo writing: every demo file name is taken");
+            goto error_wopen_demo;
+        }
 
         if (G_ModDirSnprintf(demofn, sizeof(demofn), DEMOFN_FMT, demonum))
         {
@@ -192,7 +195,10 @@ void G_OpenDemoWrite(void)
 
     g_demo_filePtr = buildvfs_fopen_write(demofn);
     if (g_demo_filePtr == NULL)
-        return;
+    {
+        LOG_F(ERROR, "Couldn't start demo writing: can't create %s", demofn);
+        goto error_wopen_demo;
+    }
 
     i=sv_saveandmakesnapshot(g_demo_filePtr, nullptr, -1, demorec_diffs_cvar, demorec_diffcompress_cvar,
                              demorec_synccompress_cvar|(demorec_seeds_cvar<<1));
