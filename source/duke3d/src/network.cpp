@@ -576,8 +576,12 @@ static void Net_DeleteAllScratchPadSprites()
     Net_InitScratchPadSpriteList();
 }
 
+// counts the calls of Net_Error_Disconnect(), so Net_ReadWorldUpdate() can tell an update it couldn't read
+static int32_t g_netErrorCount = 0;
+
 static void Net_Error_Disconnect(const char* message)
 {
+    g_netErrorCount++;
     OSD_Printf("Net_Error_Disconnect: %s\n", message);
     // Here I could longjmp to the game main loop and unload the map somehow
     //
@@ -734,6 +738,7 @@ static void Net_UpdateSpriteLinkedLists(int16_t spriteIndex, const netactor_t* s
     if ((spriteIndex >= MAXSPRITES) || (spriteIndex < 0))
     {
         Net_Error_Disconnect("Can't update linked lists. Actor index invalid.");
+        return;
     }
 
     int16_t oldGameStatnum = sprite[spriteIndex].statnum;
@@ -1110,6 +1115,14 @@ static void Net_CopyActorsToGameArrays(const netmapstate_t* srv_snapshot, const 
         }
 
         const netactor_t*       snapshotActor = srvActor;
+
+        // the copy indexes g_tile[] with the picnum (G_TileHasActor()) and the sprite lists with the statnum and sectnum
+        if (EDUKE32_PREDICT_FALSE((unsigned)snapshotActor->spr_picnum >= MAXTILES || (unsigned)snapshotActor->spr_statnum > MAXSTATUS
+                                  || (unsigned)snapshotActor->spr_sectnum > MAXSECTORS))
+        {
+            Net_Error_Disconnect("Net_CopyActorsToGameArrays: Invalid picnum, statnum or sectnum in snapshot.");
+            continue;
+        }
 
         spritetype*       gameSprite = &(sprite[actorIndex]);
         actor_t*          gameActor = &(actor[actorIndex]);
@@ -1539,6 +1552,16 @@ static void Net_SyncPlayer(ENetEvent *event)
 
     if (newPlayerIndex == -1)
     {
+        // numplayers can count fewer players than there are slots (a peer that disconnects lowers it even if it never
+        // had a player), so the new slot is checked too: it indexes g_player[] and connectpoint2[]
+        if (g_mostConcurrentPlayers >= MAXPLAYERS)
+        {
+            g_netPlayersWaiting--;
+            enet_peer_disconnect_later(event->peer, DISC_SERVER_FULL);
+            LOG_F(INFO, "Refused peer; server full.");
+            return;
+        }
+
         newPlayerIndex = g_mostConcurrentPlayers++;
     }
 
@@ -1736,13 +1759,17 @@ static void Net_ReceiveClientUpdate(ENetEvent *event)
 
     playeridx = (int32_t)(intptr_t)event->peer->data;
 
-    if (playeridx < 0 || playeridx >= MAXPLAYERS)
+    // 0 is the server's own player, and the index of a peer that hasn't been given a player yet
+    if (playeridx <= 0 || playeridx >= MAXPLAYERS)
     {
         return;
     }
 
     g_player[playeridx].revision = update.RevisionNumber;
     inputfifo[0][playeridx]      = update.nsyn;
+
+    // a client only moves its own player, whichever one its update names
+    update.player.playerindex = playeridx;
 
     Net_ExtractPlayerUpdate(&update.player, PACKET_SLAVE_TO_MASTER);
 }
@@ -1768,11 +1795,15 @@ static void Net_Server_SetupPlayer(int playerindex)
 
 static void Net_ReceiveChallenge(uint8_t *pbuf, int32_t packbufleng, ENetEvent *event)
 {
+    // the versions and the password's CRC take bytes 1 to 8
+    if (packbufleng < 9)
+    {
+        return;
+    }
+
     const uint16_t byteVersion = B_UNBUF16(&pbuf[1]);
     const uint16_t netVersion  = B_UNBUF16(&pbuf[3]);
     const uint32_t crc         = B_UNBUF32(&pbuf[5]);
-
-    UNREFERENCED_PARAMETER(packbufleng);  // remove when this variable is used
 
     if (byteVersion != BYTEVERSION || netVersion != NETVERSION)
     {
@@ -1792,6 +1823,12 @@ static void Net_ReceiveChallenge(uint8_t *pbuf, int32_t packbufleng, ENetEvent *
 
 static void Net_ReceiveMessage(uint8_t *pbuf, int32_t packbufleng)
 {
+    // the text runs from byte 2 to the sender's index and must fit recbuf with its NUL
+    if (packbufleng < 2 || packbufleng - 2 >= (int32_t)sizeof(recbuf))
+    {
+        return;
+    }
+
     Bstrncpy(recbuf, (char *)pbuf + 2, packbufleng - 2);
     recbuf[packbufleng - 2] = 0;
 
@@ -1861,8 +1898,14 @@ static void Net_CheckForEnoughVotes()
 }
 
 
-static void Net_ReceiveMapVote(uint8_t *pbuf)
+static void Net_ReceiveMapVote(uint8_t *pbuf, int32_t packbufleng)
 {
+    // byte 1 is the voter, byte 2 the vote
+    if (packbufleng < 3 || pbuf[1] >= MAXPLAYERS)
+    {
+        return;
+    }
+
     if (voting == myconnectindex && g_player[(uint8_t)pbuf[1]].gotvote == 0)
     {
         Bsprintf(tempbuf, "Confirmed vote from %s", g_player[(uint8_t)pbuf[1]].user_name);
@@ -1880,10 +1923,10 @@ static void Net_ReceiveMapVote(uint8_t *pbuf)
 }
 
 
-static void Net_ReceiveMapVoteCancel(uint8_t *pbuf)
+static void Net_ReceiveMapVoteCancel(uint8_t *pbuf, int32_t packbufleng)
 {
-    // Ignore if we're not voting
-    if (voting == -1)
+    // Ignore if we're not voting (or the packet has no byte 1)
+    if (voting == -1 || packbufleng < 1)
     {
         return;
     }
@@ -1918,6 +1961,19 @@ static void Net_ReceiveClientInfo(uint8_t *pbuf, int32_t packbufleng, int32_t fr
     uint32_t byteIndex, j;
     int32_t  other = pbuf[packbufleng];
 
+    // the name and its NUL, then 5 option bytes and 10 weapon choices, all before the sender's index
+    if (packbufleng < 17 || other >= MAXPLAYERS)
+    {
+        return;
+    }
+
+    uint8_t const *const nameEnd = (uint8_t const *)Bmemchr(pbuf + 1, 0, packbufleng - 16);
+
+    if (nameEnd == NULL || nameEnd - (pbuf + 1) >= (int32_t)sizeof(g_player[0].user_name))
+    {
+        return;
+    }
+
     for (byteIndex = 1; pbuf[byteIndex]; byteIndex++)
     {
         g_player[other].user_name[byteIndex - 1] = pbuf[byteIndex];
@@ -1948,8 +2004,13 @@ static void Net_ReceiveUserMapName(uint8_t *pbuf, int32_t packbufleng)
     NET_75_CHECK++;  // possible buffer bug here with a malicious client? if the file name didn't end in '\0', a hacker could "forget" to put '\0'
                      // at the end.
 
+    // the name's NUL must come before the sender's index, and the name must fit boardfilename
+    if (packbufleng < 2 || packbufleng - 1 > (int32_t)sizeof(boardfilename) || Bmemchr(pbuf + 1, 0, packbufleng - 1) == NULL)
+    {
+        return;
+    }
+
     Bstrcpy(boardfilename, (char *)pbuf + 1);
-    boardfilename[packbufleng - 1] = 0;
     Bcorrectfilename(boardfilename, 0);
     if (boardfilename[0] != 0)
     {
@@ -1997,9 +2058,23 @@ static void Net_ExtractNewGame(newgame_t *newgame, int32_t menuonly)
     }
 }
 
-static void Net_ReceiveMapVoteInitiate(uint8_t *pbuf)
+// A new game's episode and level index g_mapInfo[], its skill g_skillNames[] and its game type g_gametypeFlags[].
+static int32_t Net_NewGameIsValid(newgame_t const *newgame)
+{
+    return (unsigned)newgame->volume_number < MAXVOLUMES && (unsigned)newgame->level_number < MAXLEVELS
+           && (unsigned)newgame->player_skill < MAXSKILLS && (unsigned)newgame->coop < MAXGAMETYPES;
+}
+
+static void Net_ReceiveMapVoteInitiate(uint8_t *pbuf, int32_t packbufleng)
 {
     int32_t playerIndex;
+
+    // packbufleng doesn't count the packet's last byte, which here is newgame_t's last field
+    if (packbufleng + 1 < (int32_t)sizeof(newgame_t) || (unsigned)((newgame_t const *)pbuf)->connection >= MAXPLAYERS
+        || !Net_NewGameIsValid((newgame_t const *)pbuf))
+    {
+        return;
+    }
 
     Bmemcpy(&pendingnewgame, pbuf, sizeof(newgame_t));
     Net_ExtractNewGame(&pendingnewgame, 1);
@@ -2009,7 +2084,7 @@ static void Net_ReceiveMapVoteInitiate(uint8_t *pbuf)
     vote_map     = pendingnewgame.level_number;
 
     Bsprintf(tempbuf, "%s^00 has called a vote to change map to %s (E%dL%d)", g_player[voting].user_name,
-             g_mapInfo[(uint8_t)(vote_episode * MAXLEVELS + vote_map)].name, vote_episode + 1, vote_map + 1);
+             g_mapInfo[vote_episode * MAXLEVELS + vote_map].name, vote_episode + 1, vote_map + 1);
     G_AddUserQuote(tempbuf);
 
     Bsprintf(tempbuf, "Press F1 to Accept, F2 to Decline");
@@ -2038,6 +2113,11 @@ static void Net_ParsePacketCommon(uint8_t *pbuf, int32_t packbufleng, int32_t se
         break;
 
     case PACKET_RTS:
+        if (packbufleng < 2)
+        {
+            break;
+        }
+
         G_StartRTS(pbuf[1], 0);
         break;
 
@@ -2046,26 +2126,42 @@ static void Net_ParsePacketCommon(uint8_t *pbuf, int32_t packbufleng, int32_t se
         break;
 
     case PACKET_MAP_VOTE:
-        Net_ReceiveMapVote(pbuf);
+        Net_ReceiveMapVote(pbuf, packbufleng);
         break;
 
     case PACKET_MAP_VOTE_INITIATE: // call map vote
-        Net_ReceiveMapVoteInitiate(pbuf);
+        Net_ReceiveMapVoteInitiate(pbuf, packbufleng);
         break;
 
     case PACKET_MAP_VOTE_CANCEL: // cancel map vote
-        Net_ReceiveMapVoteCancel(pbuf);
+        Net_ReceiveMapVoteCancel(pbuf, packbufleng);
         break;
     }
 }
 
 
-static void Net_ParseClientPacket(ENetEvent *event)
+// Returns 0 if the packet is dropped; the server doesn't pass it on to the other clients then.
+static int32_t Net_ParseClientPacket(ENetEvent *event)
 {
     uint8_t *pbuf        = event->packet->data;
     int32_t  packbufleng = event->packet->dataLength;
 
+    // the shortest packets a client sends are 2 bytes: the type and the sender's player index
+    if (packbufleng < 2)
+    {
+        return 0;
+    }
+
     int32_t other = pbuf[--packbufleng];
+
+    // the only player a client's packet may speak for: the one the server gave this peer
+    int32_t const peerIndex = (int32_t)(intptr_t)event->peer->data;
+
+    // a peer that hasn't authenticated has none (0 is the server's own player), so it may only authenticate
+    if (peerIndex == 0 && pbuf[0] != PACKET_AUTH)
+    {
+        return 0;
+    }
 
     NET_DEBUG_VAR enum DukePacket_t packetType = (enum DukePacket_t)pbuf[0];
 
@@ -2080,7 +2176,7 @@ static void Net_ParseClientPacket(ENetEvent *event)
 
         case PACKET_PLAYER_READY:
         {
-            if ((other == 0) || (other == myconnectindex) || (other >= MAXPLAYERS))
+            if ((other == 0) || (other == myconnectindex) || (other >= MAXPLAYERS) || (other != peerIndex))
             {
                 break;
             }
@@ -2109,17 +2205,46 @@ static void Net_ParseClientPacket(ENetEvent *event)
 
                 Dbg_PacketSent(PACKET_PLAYER_PING);
             }
-            g_player[other].pingcnt++;
+            g_player[peerIndex].pingcnt++;
             break;
 
         case PACKET_AUTH:
             Net_ReceiveChallenge(pbuf, packbufleng, event);
             break;
 
-        default:
+        case PACKET_CLIENT_INFO:
+            if (other != peerIndex)
+            {
+                return 0;
+            }
+
             Net_ParsePacketCommon(pbuf, packbufleng, 0);
             break;
+
+        case PACKET_MAP_VOTE:
+        case PACKET_MAP_VOTE_INITIATE:
+        case PACKET_MAP_VOTE_CANCEL:
+            // byte 1 names the voter (newgame_t's connection for an initiation)
+            if (pbuf[1] != peerIndex)
+            {
+                return 0;
+            }
+
+            Net_ParsePacketCommon(pbuf, packbufleng, 0);
+            break;
+
+        case PACKET_MESSAGE:
+        case PACKET_RTS:
+        case PACKET_USER_MAP:
+            Net_ParsePacketCommon(pbuf, packbufleng, 0);
+            break;
+
+        default:
+            // not a packet clients send: passed on, a server's packet (a new game...) would reach the other clients
+            return 0;
     }
+
+    return 1;
 }
 
 static void Net_HandleClientPackets(void)
@@ -2163,7 +2288,12 @@ static void Net_HandleClientPackets(void)
         }
 
         case ENET_EVENT_TYPE_RECEIVE:
-            Net_ParseClientPacket(&event);
+            if (!Net_ParseClientPacket(&event))
+            {
+                enet_packet_destroy(event.packet);
+                break;
+            }
+
             // broadcast takes care of enet_packet_destroy itself
             // we set the state to disconnected so enet_host_broadcast
             // doesn't send the player back his own packets
@@ -2219,7 +2349,7 @@ static void Net_ReceiveServerUpdate(ENetEvent *event)
     serverupdate_t       serverupdate;
     serverplayerupdate_t playerupdate;
 
-    if (((event->packet->dataLength - sizeof(serverupdate_t)) % sizeof(serverplayerupdate_t)) != 0)
+    if (event->packet->dataLength < sizeof(serverupdate_t))
     {
         return;
     }
@@ -2227,6 +2357,24 @@ static void Net_ReceiveServerUpdate(ENetEvent *event)
     uint8_t *updatebuf = (uint8_t *)event->packet->data;
     Bmemcpy(&serverupdate, updatebuf, sizeof(serverupdate_t));
     updatebuf += sizeof(serverupdate_t);
+
+    // the packet holds exactly the player entries it counts, and each entry names a player
+    if (serverupdate.numplayers > MAXPLAYERS
+        || event->packet->dataLength != sizeof(serverupdate_t) + serverupdate.numplayers * sizeof(serverplayerupdate_t))
+    {
+        return;
+    }
+
+    for (int playerIndex = 0; playerIndex < serverupdate.numplayers; ++playerIndex)
+    {
+        Bmemcpy(&playerupdate, updatebuf + playerIndex * sizeof(serverplayerupdate_t), sizeof(serverplayerupdate_t));
+
+        if ((unsigned)playerupdate.player.playerindex >= MAXPLAYERS)
+        {
+            return;
+        }
+    }
+
     inputfifo[0][0] = serverupdate.nsyn;
     ud.pause_on     = serverupdate.pause_on;
 
@@ -2294,6 +2442,11 @@ static void Net_ReceiveAcknowledge(uint8_t *pbuf, int32_t packbufleng)
 // client only
 static void Net_ReceiveNewGame(ENetEvent *event)
 {
+    if (event->packet->dataLength < sizeof(newgame_t) || !Net_NewGameIsValid((newgame_t const *)event->packet->data))
+    {
+        return;
+    }
+
     ClientPlayerReady = 0;
 
     if ((vote_map + vote_episode + voting) != -3)
@@ -2336,7 +2489,12 @@ static void Net_ReceiveNewPlayer(uint8_t *pbuf, int32_t packbufleng)
 {
     int32_t i;
 
-    UNREFERENCED_PARAMETER(packbufleng);  // remove when this variable is used
+    // bytes 1 to 5 (packbufleng is the whole length here); the new player (byte 4) indexes g_player[], and
+    // g_mostConcurrentPlayers (byte 2) connectpoint2[] and the loops over g_player[]
+    if (packbufleng < 6 || pbuf[4] >= MAXPLAYERS || pbuf[2] < 1 || pbuf[2] > MAXPLAYERS)
+    {
+        return;
+    }
 
     numplayers              = pbuf[1];
     g_mostConcurrentPlayers = pbuf[2];
@@ -2372,7 +2530,10 @@ static void Net_ReceiveNewPlayer(uint8_t *pbuf, int32_t packbufleng)
 
 static void Net_ReceivePlayerIndex(uint8_t *pbuf, int32_t packbufleng)
 {
-    UNREFERENCED_PARAMETER(packbufleng);  // remove when this variable is used
+    if (packbufleng < 2 || pbuf[1] >= MAXPLAYERS)
+    {
+        return;
+    }
 
     myconnectindex                          = pbuf[1];
     g_player[myconnectindex].playerquitflag = 1;
@@ -2385,6 +2546,11 @@ static void Net_ParseServerPacket(ENetEvent *event)
     uint8_t *pbuf = event->packet->data;
     int32_t packbufleng = event->packet->dataLength;
     // input_t *nsyn;
+
+    if (packbufleng < 1)
+    {
+        return;
+    }
 
     NET_DEBUG_VAR enum DukePacket_t packetType = (enum DukePacket_t) pbuf[0];
 
@@ -2422,6 +2588,12 @@ static void Net_ParseServerPacket(ENetEvent *event)
         break;
 
     case PACKET_PLAYER_DISCONNECTED:
+        // byte 1 indexes g_player[], byte 4 (g_mostConcurrentPlayers) bounds the loops over g_player[]
+        if (packbufleng < 5 || pbuf[1] >= MAXPLAYERS || pbuf[4] < 1 || pbuf[4] > MAXPLAYERS)
+        {
+            break;
+        }
+
         if ((g_player[myconnectindex].ps->gm & MODE_GAME))
         {
             P_RemovePlayer(pbuf[1]);
@@ -2434,7 +2606,8 @@ static void Net_ParseServerPacket(ENetEvent *event)
         break;
 
     case PACKET_PLAYER_SPAWN:
-        if (!(g_player[myconnectindex].ps->gm & MODE_GAME))
+        // the player, then pos and opos (bytes 2 to 25)
+        if (!(g_player[myconnectindex].ps->gm & MODE_GAME) || packbufleng < 2 + 2 * (int32_t)sizeof(vec3_t) || pbuf[1] >= MAXPLAYERS)
         {
             break;
         }
@@ -2450,7 +2623,8 @@ static void Net_ParseServerPacket(ENetEvent *event)
         return;
 
     case PACKET_FRAG:
-        if (!(g_player[myconnectindex].ps->gm & MODE_GAME))
+        // the fragged player and the fragger (frag_ps, which P_FragPlayer() indexes g_player[] with), bytes 1 to 7
+        if (!(g_player[myconnectindex].ps->gm & MODE_GAME) || packbufleng < 8 || pbuf[1] >= MAXPLAYERS || pbuf[2] >= MAXPLAYERS)
         {
             break;
         }
@@ -2952,6 +3126,15 @@ static void NetBuffer_WriteDeltaFloat(NetBuffer_t *netBuffer, NetChunk32 rawFloa
 
 static int32_t NetBuffer_ReadBits(NetBuffer_t *netBuffer, int32_t numberOfBits)
 {
+    // past the end of the data a read gives 0; it still moves on, so ReadCurByte shows the overrun to the callers' checks
+    if (EDUKE32_PREDICT_FALSE(netBuffer->Bit + numberOfBits > netBuffer->MaxSize * 8))
+    {
+        netBuffer->Bit += numberOfBits;
+        netBuffer->ReadCurByte = (netBuffer->Bit >> 3) + 1;
+
+        return 0;
+    }
+
     int32_t    value = GetBits(netBuffer->Data, &netBuffer->Bit, numberOfBits);
 
     netBuffer->ReadCurByte = (netBuffer->Bit >> 3) + 1;
@@ -3620,7 +3803,7 @@ static void NetBuffer_ReadDeltaActor(NetBuffer_t* netBuffer, const netactor_t *f
     int32_t         fieldIndex,
                     maxChgIndex;                                   // the number of fields that changed in this delta struct from the server
 
-    const	int32_t         cMaxStructs = MAXWALLS;
+    const	int32_t         cMaxStructs = MAXSPRITES;
     const	int32_t         cStructFields = ARRAY_SIZE(ActorFields);        // the number of fields in the full struct
 
     netField_t      *cFieldsArray = &(ActorFields[0]);
@@ -3641,6 +3824,7 @@ static void NetBuffer_ReadDeltaActor(NetBuffer_t* netBuffer, const netactor_t *f
     if (actorIndex >= cMaxStructs)
     {
         Net_Error_Disconnect("NetBuffer_ReadDeltaActor: Bad Netindex to read.");
+        return;
     }
 
     if (!actorIndexOK)
@@ -3681,6 +3865,7 @@ static void NetBuffer_ReadDeltaActor(NetBuffer_t* netBuffer, const netactor_t *f
     if (maxChgIndex  > cStructFields || maxChgIndex < 0)
     {
         Net_Error_Disconnect("NetBuffer_ReadDeltaActor: Invalid delta field count from server.");
+        return;
     }
 
     // for each field of the delta struct
@@ -4091,11 +4276,13 @@ static void Net_ParseActors(NetBuffer_t *netBuffer, const netmapstate_t* oldSnap
         if (netBuffer->ReadCurByte > netBuffer->CurSize)
         {
             Net_Error_Disconnect("Net_ParseActors: Reached end of buffer without finding a stop code.");
+            return;
         }
 
-        if ((newActorIndex < 0) || (newActorIndex > MAXSPRITES))
+        if ((newActorIndex < 0) || (newActorIndex >= MAXSPRITES))
         {
             Net_Error_Disconnect("Net_ParseActors: Invalid netIndex from client.");
+            return;
         }
 
         // loop up to the point where the structs changed between the old frame and the new frame start
@@ -4243,7 +4430,7 @@ static void Net_SendWorldUpdate(uint32_t fromRevisionNumber, uint32_t toRevision
 
     NET_75_CHECK++; // HACK: I Really need to keep the peer with the player instead of assuming that the peer index is the same as the (player index - 1)
     ENetPeer *const tCurrentPeer = &g_netServer->peers[sendToPlayerIndex - 1];
-    enet_peer_send(tCurrentPeer, CHAN_GAMESTATE, enet_packet_create(&tempnetbuf, bufferPtr->CurSize + 1, 0));
+    enet_peer_send(tCurrentPeer, CHAN_GAMESTATE, enet_packet_create(&tempnetbuf[0], bufferPtr->CurSize + 1, 0));
     Dbg_PacketSent(PACKET_WORLD_UPDATE);
 
 
@@ -4318,16 +4505,21 @@ static void Net_ReadWorldUpdate(uint8_t* packetData, int32_t packetSize)
     uint8_t*        dataStartAddr = packetData + 1;
 
     NET_DEBUG_VAR int16_t   DEBUG_NoMapLoaded               = ((numwalls < 1) || (numsectors < 1));
-    NET_DEBUG_VAR int32_t   DEBUG_InitialSnapshotNotSet     = (g_mapStartState->sector[0].wallnum <= 0);
+    NET_DEBUG_VAR int32_t   DEBUG_InitialSnapshotNotSet     = (g_mapStartState == nullptr || g_mapStartState->sector[0].wallnum <= 0);
 
-    if (!ClientPlayerReady)
+    // the map states are allocated when the first level is entered (Net_InitMapStateHistory())
+    if (!ClientPlayerReady || g_mapStartState == nullptr)
     {
         return;
     }
 
-    NetBuffer_Init(bufferPtr, dataStartAddr, MAX_WORLDBUFFER);
+    // the buffer is the packet's data after its type byte: reads stop at its end
+    NetBuffer_Init(bufferPtr, dataStartAddr, packetSize);
 
     bufferPtr->CurSize = packetSize - 1;
+
+    // an update that hit an error while it was read is not applied
+    int32_t const errorCount = g_netErrorCount;
 
     uint32_t packetFromRevisionNumber = NetBuffer_ReadDWord(bufferPtr);
     uint32_t packetToRevisionNumber = NetBuffer_ReadDWord(bufferPtr);
@@ -4384,6 +4576,11 @@ static void Net_ReadWorldUpdate(uint8_t* packetData, int32_t packetSize)
 
     Bassert(fromMapState);
     NetBuffer_ReadWorldSnapshotFromBuffer(bufferPtr, fromMapState, toMapState);
+
+    if (g_netErrorCount != errorCount)
+    {
+        return;
+    }
 
     g_netMapRevisionNumber = packetToRevisionNumber;
 
@@ -4655,8 +4852,9 @@ void Net_SpawnPlayer(int32_t player)
     packbuf[byteOffset++] = player;
 
     Bmemcpy(&packbuf[byteOffset], &g_player[player].ps->pos, sizeof(vec3_t));
+    byteOffset += sizeof(vec3_t);
     Bmemcpy(&packbuf[byteOffset], &g_player[player].ps->opos, sizeof(vec3_t));
-    byteOffset += sizeof(vec3_t) * 2;
+    byteOffset += sizeof(vec3_t);
 
     packbuf[byteOffset++] = 0;
 
