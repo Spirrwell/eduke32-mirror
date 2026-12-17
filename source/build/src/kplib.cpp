@@ -2496,8 +2496,12 @@ int32_t kzaddstack(const char *filnam)
             if (B_UNBUF32(&tempbuf[0]) != B_LITTLE32(0x02014b50u)) { buildvfs_fclose(fil); return 0; }
 
             j = B_LITTLE16(B_UNBUF16(&tempbuf[28])); //filename length
-            buildvfs_fread(&tempbuf[46],j,1,fil);
-            tempbuf[j+46] = 0;
+            // The length comes from the file (up to 65,535) and tempbuf holds 259 characters after the header: a
+            // longer name is cut, and the rest of it skipped so the next entry is found
+            k = min(j, (int32_t)sizeof(tempbuf)-46-1);
+            buildvfs_fread(&tempbuf[46],k,1,fil);
+            buildvfs_fseek_rel(fil,j-k);
+            tempbuf[k+46] = 0;
 
             //Write information into hash
             j = strlen(&tempbuf[46])+22; if (!kzcheckhashsiz(j)) { buildvfs_fclose(fil); return -1; }
