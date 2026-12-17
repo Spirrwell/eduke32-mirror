@@ -19,7 +19,12 @@ typedef struct {
 } xmp_data;
 
 int  MV_GetXMPPosition(VoiceNode *voice)               { return voice->position; }
-void MV_SetXMPPosition(VoiceNode *voice, int position) { xmp_seek_time(((xmp_data *)voice->rawdataptr)->ctx, position); }
+// A voice whose setup task failed has no data left (see MV_PlayXMP()) until the mixer releases it
+void MV_SetXMPPosition(VoiceNode *voice, int position)
+{
+    if (voice->rawdataptr)
+        xmp_seek_time(((xmp_data *)voice->rawdataptr)->ctx, position);
+}
 
 static playbackstatus MV_GetNextXMPBlock(VoiceNode *voice)
 {
@@ -161,9 +166,15 @@ int MV_PlayXMP(char *ptr, uint32_t length, int loopstart, int loopend, int pitch
 
 void MV_ReleaseXMPVoice(VoiceNode * voice)
 {
-    Bassert(voice->wavetype == FMT_XMP && voice->rawdataptr != nullptr && voice->rawdatasiz == sizeof(xmp_data));
+    Bassert(voice->wavetype == FMT_XMP);
 
     auto xd = (xmp_data *)voice->rawdataptr;
+
+    // a setup task that failed has freed it, and the context
+    if (xd == nullptr)
+        return;
+
+    Bassert(voice->rawdatasiz == sizeof(xmp_data));
 
     xmp_end_player(xd->ctx);
     xmp_release_module(xd->ctx);
@@ -183,7 +194,7 @@ void MV_SetXMPInterpolation(int interp)
         return;
 
     for (VoiceNode *voice = VoiceList.next; voice != &VoiceList; voice = voice->next)
-        if (voice->wavetype == FMT_XMP)
+        if (voice->wavetype == FMT_XMP && voice->rawdataptr)
             xmp_set_player(((xmp_data *)voice->rawdataptr)->ctx, XMP_PLAYER_INTERP, interp);
 }
 

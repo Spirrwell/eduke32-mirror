@@ -194,18 +194,21 @@ static long tell_vorbis(void *datasource)
 }
 
 
+// A voice whose setup task failed has no decoder data left (see MV_PlayVorbis()) until the mixer releases it
+
 int MV_GetVorbisPosition(VoiceNode *voice)
 {
     auto vd = (vorbis_data *) voice->rawdataptr;
 
-    return ov_pcm_tell(&vd->vf);
+    return vd ? ov_pcm_tell(&vd->vf) : 0;
 }
 
 void MV_SetVorbisPosition(VoiceNode *voice, int position)
 {
     auto vd = (vorbis_data *) voice->rawdataptr;
 
-    ov_pcm_seek(&vd->vf, position);
+    if (vd)
+        ov_pcm_seek(&vd->vf, position);
 }
 
 static playbackstatus MV_GetNextVorbisBlock(VoiceNode *voice)
@@ -426,10 +429,16 @@ int MV_PlayVorbis(char *ptr, uint32_t length, int loopstart, int loopend, int pi
 
 void MV_ReleaseVorbisVoice(VoiceNode *voice)
 {
-    Bassert(voice->wavetype == FMT_VORBIS && voice->rawdataptr != nullptr && voice->rawdatasiz == sizeof(vorbis_data));
+    Bassert(voice->wavetype == FMT_VORBIS);
 
     auto vd = (vorbis_data *)voice->rawdataptr;
     //vd->task.wait();
+
+    // a setup task that failed has freed it, and cleared the decoder
+    if (vd == nullptr)
+        return;
+
+    Bassert(voice->rawdatasiz == sizeof(vorbis_data));
 
     ov_clear(&vd->vf);
 
