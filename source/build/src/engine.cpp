@@ -13810,6 +13810,14 @@ void videoSetCorrectedAspect()
 //
 void videoSetViewableArea(int32_t x1, int32_t y1, int32_t x2, int32_t y2)
 {
+    // The loops below write startumost[] and startdmost[] (xdim entries) from x1 to x2, the classic renderer draws
+    // the rows those allow, and xdimen is divided by: the area stays on the screen and is at least a pixel wide.
+    // A script's EVENT_UPDATESCREENAREA gives these coordinates as it likes.
+    x1 = clamp(x1, 0, xdim-1);
+    x2 = clamp(x2, x1, xdim-1);
+    y1 = clamp(y1, 0, ydim-1);
+    y2 = clamp(y2, y1, ydim-1);
+
     windowxy1.x = x1; wx1 = (x1<<12);
     windowxy1.y = y1; wy1 = (y1<<12);
     windowxy2.x = x2; wx2 = ((x2+1)<<12);

@@ -4710,7 +4710,9 @@ breakfor:
                     } v;
                     Gv_FillWithVars(v);
 
-                    VM_ABORT_IF((v.scrn[0].x < 0) | (v.scrn[0].y < 0) | (v.scrn[1].x >= 320) | (v.scrn[1].y >= 200), "invalid coordinates");
+                    // G_ShowView() orders the corners, so each of them has to be on the screen
+                    VM_ABORT_IF(((unsigned)v.scrn[0].x >= 320) | ((unsigned)v.scrn[1].x >= 320) | ((unsigned)v.scrn[0].y >= 200)
+                                | ((unsigned)v.scrn[1].y >= 200), "invalid coordinates");
                     VM_ABORT_IF((unsigned)v.params[2] >= MAXSECTORS, "invalid sector %d", v.params[2]);
 
                     if (VM_DECODE_INST(tw) != CON_SHOWVIEWQ16 && VM_DECODE_INST(tw) != CON_SHOWVIEWQ16UNBIASED)
