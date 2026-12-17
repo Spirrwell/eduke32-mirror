@@ -5297,10 +5297,18 @@ breakfor:
                             {
                                 int const tileOffset = (vm.pSprite->picnum == BLIMP && debrisTile == SCRAP1) ? 0 : (krand() % 3);
 
-                                int const spriteNum = A_InsertSprite(
-                                vm.pSprite->sectnum, vm.pSprite->x + (krand() & 255) - 128, vm.pSprite->y + (krand() & 255) - 128,
-                                vm.pSprite->z - (8 << 8) - (krand() & 8191), debrisTile + tileOffset, vm.pSprite->shade, 32 + (krand() & 15),
-                                32 + (krand() & 15), krand() & 2047, (krand() & 127) + 32, -(krand() & 2047), vm.spriteNum, 5);
+                                // krand() for the last argument first, as in GCC builds (random.h)
+                                int const zvel    = -(krand() & 2047);
+                                int const vel     = (krand() & 127) + 32;
+                                int const ang     = krand() & 2047;
+                                int const yrepeat = 32 + (krand() & 15);
+                                int const xrepeat = 32 + (krand() & 15);
+                                int const z       = vm.pSprite->z - (8 << 8) - (krand() & 8191);
+                                int const y       = vm.pSprite->y + (krand() & 255) - 128;
+                                int const x       = vm.pSprite->x + (krand() & 255) - 128;
+
+                                int const spriteNum = A_InsertSprite(vm.pSprite->sectnum, x, y, z, debrisTile + tileOffset, vm.pSprite->shade,
+                                                                     xrepeat, yrepeat, ang, vel, zvel, vm.spriteNum, 5);
 
                                 sprite[spriteNum].yvel = (vm.pSprite->picnum == BLIMP && debrisTile == SCRAP1) ? g_blimpSpawnItems[cnt % 14] : -1;
                                 sprite[spriteNum].pal  = vm.pSprite->pal;

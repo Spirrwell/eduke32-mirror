@@ -28,7 +28,7 @@
 #include "compat.h"
 
 #include "smmalloc.h"
-#include <stdlib.h>
+#include <cstdlib>
 
 #ifndef MIMALLOC_OVERRIDE_H
 struct Header

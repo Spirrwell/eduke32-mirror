@@ -7381,8 +7381,11 @@ void A_SpawnWallGlass(int spriteNum, int wallNum, int glassCnt)
         for (bssize_t j = glassCnt - 1; j >= 0; --j)
         {
             int const a = SA(spriteNum) - 256 + (krand() & 511) + 1024;
-            A_InsertSprite(SECT(spriteNum), SX(spriteNum), SY(spriteNum), SZ(spriteNum), GLASSPIECES + (j % 3), -32, 36, 36, a,
-                           32 + (krand() & 63), 1024 - (krand() & 1023), spriteNum, 5);
+            // krand() for the last argument first, as in GCC builds (random.h)
+            int const zvel = 1024 - (krand() & 1023);
+            int const vel  = 32 + (krand() & 63);
+            A_InsertSprite(SECT(spriteNum), SX(spriteNum), SY(spriteNum), SZ(spriteNum), GLASSPIECES + (j % 3), -32, 36, 36, a, vel, zvel,
+                           spriteNum, 5);
         }
         return;
     }
@@ -7411,8 +7414,10 @@ void A_SpawnWallGlass(int spriteNum, int wallNum, int glassCnt)
             if (z < -ZOFFSET5 || z > ZOFFSET5)
                 z = SZ(spriteNum) - ZOFFSET5 + (krand() & ((64 << 8) - 1));
 
-            A_InsertSprite(SECT(spriteNum), v1.x, v1.y, z, GLASSPIECES + (j % 3), -32, 36, 36, SA(spriteNum) - 1024, 32 + (krand() & 63),
-                           -(krand() & 1023), spriteNum, 5);
+            // krand() for the last argument first, as in GCC builds (random.h)
+            int const zvel = -(krand() & 1023);
+            int const vel  = 32 + (krand() & 63);
+            A_InsertSprite(SECT(spriteNum), v1.x, v1.y, z, GLASSPIECES + (j % 3), -32, 36, 36, SA(spriteNum) - 1024, vel, zvel, spriteNum, 5);
         }
     }
 }
@@ -7421,9 +7426,14 @@ void A_SpawnGlass(int spriteNum, int glassCnt)
 {
     for (; glassCnt>0; glassCnt--)
     {
-        int const k
-        = A_InsertSprite(SECT(spriteNum), SX(spriteNum), SY(spriteNum), SZ(spriteNum) - ((krand() & 16) << 8), GLASSPIECES + (glassCnt % 3),
-                         krand() & 15, 36, 36, krand() & 2047, 32 + (krand() & 63), -512 - (krand() & 2047), spriteNum, 5);
+        // krand() for the last argument first, as in GCC builds (random.h)
+        int const zvel  = -512 - (krand() & 2047);
+        int const vel   = 32 + (krand() & 63);
+        int const ang   = krand() & 2047;
+        int const shade = krand() & 15;
+        int const z     = SZ(spriteNum) - ((krand() & 16) << 8);
+        int const k = A_InsertSprite(SECT(spriteNum), SX(spriteNum), SY(spriteNum), z, GLASSPIECES + (glassCnt % 3), shade, 36, 36, ang, vel,
+                                     zvel, spriteNum, 5);
         sprite[k].pal = sprite[spriteNum].pal;
     }
 }
@@ -7443,8 +7453,11 @@ void A_SpawnCeilingGlass(int spriteNum, int sectNum, int glassCnt)
         {
             v1.x += v.x;
             v1.y += v.y;
-            A_InsertSprite(sectNum, v1.x, v1.y, sector[sectNum].ceilingz + ((krand() & 15) << 8), GLASSPIECES + (j % 3), -32, 36, 36,
-                           krand() & 2047, (krand() & 31), 0, spriteNum, 5);
+            // krand() for the last argument first, as in GCC builds (random.h)
+            int const vel = krand() & 31;
+            int const ang = krand() & 2047;
+            int const z   = sector[sectNum].ceilingz + ((krand() & 15) << 8);
+            A_InsertSprite(sectNum, v1.x, v1.y, z, GLASSPIECES + (j % 3), -32, 36, 36, ang, vel, 0, spriteNum, 5);
         }
     }
 }
@@ -7455,9 +7468,13 @@ void A_SpawnRandomGlass(int spriteNum, int wallNum, int glassCnt)
     {
         for (bssize_t j = glassCnt - 1; j >= 0; j--)
         {
-            int const k
-            = A_InsertSprite(SECT(spriteNum), SX(spriteNum), SY(spriteNum), SZ(spriteNum) - (krand() & (63 << 8)), GLASSPIECES + (j % 3),
-                             -32, 36, 36, krand() & 2047, 32 + (krand() & 63), 1024 - (krand() & 2047), spriteNum, 5);
+            // krand() for the last argument first, as in GCC builds (random.h)
+            int const zvel = 1024 - (krand() & 2047);
+            int const vel  = 32 + (krand() & 63);
+            int const ang  = krand() & 2047;
+            int const z    = SZ(spriteNum) - (krand() & (63 << 8));
+            int const k = A_InsertSprite(SECT(spriteNum), SX(spriteNum), SY(spriteNum), z, GLASSPIECES + (j % 3), -32, 36, 36, ang, vel, zvel,
+                                         spriteNum, 5);
             sprite[k].pal = krand() & 15;
         }
         return;
@@ -7480,8 +7497,11 @@ void A_SpawnRandomGlass(int spriteNum, int wallNum, int glassCnt)
         if (z < -ZOFFSET5 || z > ZOFFSET5)
             z       = SZ(spriteNum) - ZOFFSET5 + (krand() & ((64 << 8) - 1));
 
-        int const k = A_InsertSprite(SECT(spriteNum), v1.x, v1.y, z, GLASSPIECES + (j % 3), -32, 36, 36, SA(spriteNum) - 1024,
-                                     32 + (krand() & 63), -(krand() & 2047), spriteNum, 5);
+        // krand() for the last argument first, as in GCC builds (random.h)
+        int const zvel = -(krand() & 2047);
+        int const vel  = 32 + (krand() & 63);
+        int const k = A_InsertSprite(SECT(spriteNum), v1.x, v1.y, z, GLASSPIECES + (j % 3), -32, 36, 36, SA(spriteNum) - 1024, vel, zvel,
+                                     spriteNum, 5);
         sprite[k].pal = krand() & 7;
     }
 }

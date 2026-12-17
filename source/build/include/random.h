@@ -23,6 +23,11 @@ extern int32_t randomseed;
 extern uint32_t wrandomseed;
 #endif
 
+// krand() is the game's random number generator: a demo plays back the same on another build only if that build
+// calls it in the same order. C++ leaves the order of a call's arguments, and of most operators' operands,
+// to the compiler: GCC evaluates a call's arguments last to first, clang first to last, and they differ on some sums
+// too. So the game doesn't call krand() twice in one expression whose order is open. Where it would, it calls krand()
+// beforehand, in the order the GCC builds have always played in (for a call's arguments: last argument first).
 #if !KRANDDEBUG
 static FORCE_INLINE int32_t krand(void)
 {
