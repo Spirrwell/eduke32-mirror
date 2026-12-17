@@ -6126,7 +6126,7 @@ breakfor:
             vInstruction(CON_CHECKAVAILINVEN):
             {
                 insptr++;
-                int const playerNum = (*insptr++ != g_thisActorVarID) ? Gv_GetVar(*insptr) : vm.playerNum;
+                int const playerNum = (*insptr++ != g_thisActorVarID) ? Gv_GetVar(insptr[-1]) : vm.playerNum;
 
                 VM_ABORT_IF((unsigned)playerNum >= MAXPLAYERS, "invalid player %d", playerNum);
 
