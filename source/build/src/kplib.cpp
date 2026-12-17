@@ -179,8 +179,9 @@ static inline int32_t bitrev(int32_t b, int32_t c)
 #endif
 
 static uint8_t fakebuf[8];
-static uint8_t const *nfilptr;
-static int32_t nbitpos;
+static uint8_t const pngzeros[64] = { 0 };
+static uint8_t const *nfilptr, *filend;
+static int32_t nbitpos, pngeof;
 static void suckbitsnextblock()
 {
     if (zipfilmode)
@@ -196,21 +197,37 @@ static void suckbitsnextblock()
 
     if (nfilptr)
     {
+        if (nfilptr == &pngzeros[sizeof(pngzeros)-4]) pngeof = 1;
         filptr = nfilptr; nfilptr = 0;
         bitpos -= ((nbitpos-4)<<3);
         return;
     }
-    //if (n_from_suckbits < 4) will it crash?
+    if (pngeof) //Past the last IDAT chunk: more zeros
+    {
+        filptr = &pngzeros[sizeof(pngzeros)-4];
+        bitpos -= (((int32_t)sizeof(pngzeros)-4)<<3);
+        return;
+    }
 
     //|===|===|crc|lng|typ|===|===|
     //        \  fakebuf: /
     //          |===|===|
     //----x     O---x     O--------
-    nbitpos = B_BIG32(B_UNBUF32(&filptr[8]));
-    nfilptr = &filptr[nbitpos+12];
     B_BUF32(&fakebuf[0], B_UNBUF32(&filptr[0])); //Copy last dword of IDAT chunk
-    if (B_UNBUF32(&filptr[12]) == B_LITTLE32(0x54414449u)) //Copy 1st dword of next IDAT chunk
-        B_BUF32(&fakebuf[4], B_UNBUF32(&filptr[16]));
+    nbitpos = (filend-filptr >= 20) ? B_BIG32(B_UNBUF32(&filptr[8])) : -1;
+    //The next chunk must be an IDAT chunk in the file; if not, the data has run out (a broken file): the
+    //stream goes on with zeros, which end the decoding, instead of reading the chunks after it and past the file.
+    if ((nbitpos >= 0) && (B_UNBUF32(&filptr[12]) == B_LITTLE32(0x54414449u)) &&
+        (nbitpos <= min<intptr_t>(filend-filptr-20, INT32_MAX>>4)))
+    {
+        nfilptr = &filptr[nbitpos+12];
+        B_BUF32(&fakebuf[4], B_UNBUF32(&filptr[16])); //Copy 1st dword of next IDAT chunk
+    }
+    else
+    {
+        nbitpos = sizeof(pngzeros); nfilptr = &pngzeros[sizeof(pngzeros)-4];
+        B_BUF32(&fakebuf[4], 0);
+    }
     filptr = &fakebuf[4]; bitpos -= 32;
 }
 
@@ -224,8 +241,8 @@ static int32_t hufgetsym(int32_t *hitab, const int32_t *hbmax)
 
     v = n = 0;
     do { v = (v<<1)+getbits(1)+hbmax[n]-hbmax[n+1]; n++; }
-    while (v >= 0);
-    return hitab[hbmax[n]+v];
+    while ((v >= 0) && (n < 15));
+    return (v < 0) ? hitab[hbmax[n]+v] : -1;
 }
 
 //This did not result in a speed-up on P4-3.6Ghz (02/22/2005)
@@ -714,30 +731,35 @@ static int32_t kpngrend(const char *kfilebuf, int32_t kfilength,
                         intptr_t dakpframeplace, int32_t dakpbytesperline, int32_t daxres, int32_t dayres)
 {
     int32_t i, j, k, bfinal, btype, hlit, hdist, leng;
-    int32_t slidew, slider;
+    int32_t slidew, slider, gotihdr = 0;
     //int32_t qhuf0v, qhuf1v;
-
-    UNREFERENCED_PARAMETER(kfilength);
 
     if (!pnginited) { pnginited = 1; initpngtables(); }
 
     if ((B_UNBUF32(&kfilebuf[0]) != B_LITTLE32(0x474e5089u)) || (B_UNBUF32(&kfilebuf[4]) != B_LITTLE32(0x0a1a0a0du)))
         return -1; //"Invalid PNG file signature"
-    filptr = (uint8_t const *)&kfilebuf[8];
+    filptr = (uint8_t const *)&kfilebuf[8]; filend = (uint8_t const *)&kfilebuf[kfilength];
 
-    trnsrgb = 0; filter1st = -1; filterest = 0;
+    trnsrgb = 0; filter1st = -1; filterest = 0; pngeof = 0;
 
     while (1)
     {
+        //Each chunk (length, type, data, CRC) must be in the file
+        if (filend-filptr < 12) return -1;
         leng = B_BIG32(B_UNBUF32(&filptr[0])); i = B_UNBUF32(&filptr[4]);
+        if ((leng < 0) || (leng > min<intptr_t>(filend-filptr-12, INT32_MAX>>4))) return -1;
         filptr = &filptr[8];
 
         if (i == B_LITTLE32(0x52444849)) //IHDR (must be first)
         {
+            if (leng < 13) return -1;
             xsiz = B_BIG32(B_UNBUF32(&filptr[0])); if (xsiz <= 0) return -1;
             ysiz = B_BIG32(B_UNBUF32(&filptr[4])); if (ysiz <= 0) return -1;
-            bitdepth = filptr[8]; if (!((1<<bitdepth)&0x116)) return -1; //"Bit depth not supported"
-            kcoltype = filptr[9]; if (!((1<<kcoltype)&0x5d)) return -1; //"Color type not supported"
+            if ((filptr[8] > 8) || !((1<<filptr[8])&0x116)) return -1; //"Bit depth not supported"
+            if ((filptr[9] > 6) || !((1<<filptr[9])&0x5d)) return -1; //"Color type not supported"
+            bitdepth = filptr[8]; kcoltype = filptr[9];
+            if ((kcoltype != 0) && (kcoltype != 3) && (bitdepth != 8)) return -1; //RGB(A), grey+alpha: 8 bits
+            gotihdr = 1;
             if (filptr[10]) return -1; //"Only *flate is supported"
             if (filptr[11]) return -1; //"Filter not supported"
             if (filptr[12] >= 2) return -1; //"Unsupported interlace type"
@@ -753,7 +775,7 @@ static int32_t kpngrend(const char *kfilebuf, int32_t kfilength,
         }
         else if (i == B_LITTLE32(0x45544c50)) //PLTE (must be before IDAT)
         {
-            paleng = leng/3;
+            paleng = min(leng/3, 256);
             for (i=paleng-1; i>=0; i--) palcol[i] = B_LITTLE32((B_BIG32(B_UNBUF32(&filptr[i*3]))>>8)|0xff000000);
         }
         else if (i == B_LITTLE32(0x44474b62)) //bKGD (must be after PLTE and before IDAT)
@@ -761,9 +783,11 @@ static int32_t kpngrend(const char *kfilebuf, int32_t kfilength,
             switch (kcoltype)
             {
             case 0: case 4:
+                        if (leng < 2) break;
                         bakcol = (((int32_t)filptr[0]<<8)+(int32_t)filptr[1])*tabledivide32(255, ((1<<bitdepth)-1));
                 bakcol = bakcol*0x10101+0xff000000; break;
             case 2: case 6:
+                        if (leng < 6) break;
                         if (bitdepth == 8)
                             { bakcol = (((int32_t)filptr[1])<<16)+(((int32_t)filptr[3])<<8)+((int32_t)filptr[5])+0xff000000; }
                         else
@@ -773,6 +797,7 @@ static int32_t kpngrend(const char *kfilebuf, int32_t kfilength,
                         }
                 break;
             case 3:
+                    if (leng < 1) break;
                     bakcol = palcol[filptr[0]]; break;
             }
             bakr = ((bakcol>>16)&255);
@@ -785,12 +810,12 @@ static int32_t kpngrend(const char *kfilebuf, int32_t kfilength,
             switch (kcoltype)
             {
             case 0:
-                    if (bitdepth <= 8)
+                    if ((bitdepth <= 8) && (leng >= 2))
                         palcol[(int32_t)filptr[1]] &= B_LITTLE32(0xffffff);
                 //else {} // /c0 /d16 not yet supported
                 break;
             case 2:
-                    if (bitdepth == 8)
+                    if ((bitdepth == 8) && (leng >= 6))
                         { trnsrgb = B_LITTLE32((((int32_t)filptr[1])<<16)+(((int32_t)filptr[3])<<8)+((int32_t)filptr[5])+0xff000000); }
                 //else {} //WARNING: PNG docs say: MUST compare all 48 bits :(
                 break;
@@ -798,19 +823,18 @@ static int32_t kpngrend(const char *kfilebuf, int32_t kfilength,
                     for (i=min(leng,paleng)-1; i>=0; i--)
                         palcol[i] &= B_LITTLE32((((int32_t)filptr[i])<<24)|0xffffff);
                 break;
-            default:;
-                EDUKE32_UNREACHABLE_SECTION();
+            default: //Grey+alpha and RGBA have no tRNS chunk
+                break;
             }
         }
-        else if (i == B_LITTLE32(0x54414449)) { break; }  //IDAT
+        else if (i == B_LITTLE32(0x54414449)) { if (!gotihdr) return -1; break; }  //IDAT
 
         filptr = &filptr[leng+4]; //crc = B_BIG32(B_UNBUF32(&filptr[-4]));
     }
 
     //Initialize this for the getbits() function
     zipfilmode = 0;
-    filptr = &filptr[leng-4]; bitpos = -((leng-4)<<3); nfilptr = 0;
-    //if (leng < 4) will it crash?
+    filptr = &filptr[leng-4]; bitpos = (4-leng)*8; nfilptr = 0;
 
     kp_frameplace = dakpframeplace;
     kp_bytesperline = dakpbytesperline;
@@ -836,6 +860,7 @@ static int32_t kpngrend(const char *kfilebuf, int32_t kfilength,
     //  3     1,2,4,8     P
     //  4           8,16  IA
     //  6           8,16  RGBA
+    if (xsiz > (int32_t)sizeof(olinbuf)*8) return -1;
     xsizbpl = ((0x04021301>>(kcoltype<<2))&15)*xsiz;
     switch (bitdepth)
     {
@@ -893,12 +918,18 @@ static int32_t kpngrend(const char *kfilebuf, int32_t kfilength,
             while (j < k)
             {
                 i = hufgetsym(ibuf0,nbuf0);
-                if (i < 16) { clen[j++] = i; continue; }
+                if ((uint32_t)i < 16) { clen[j++] = i; continue; }
+                if (i < 0) return -1;
+                //A repeat must follow a length and stay inside the hlit+hdist lengths
                 if (i == 16)
-                    { for (i=getbits(2)+3; i; i--) { clen[j] = clen[j-1]; j++; } }
+                {
+                    i = getbits(2)+3; if ((j == 0) || (j+i > k)) return -1;
+                    for (; i; i--) { clen[j] = clen[j-1]; j++; }
+                }
                 else
                 {
                     if (i == 17) i = getbits(3)+3; else i = getbits(7)+11;
+                    if (j+i > k) return -1;
                     for (; i; i--) clen[j++] = 0;
                 }
             }
@@ -916,22 +947,24 @@ static int32_t kpngrend(const char *kfilebuf, int32_t kfilength,
         {
             if (slidew >= slider)
             {
+                if (pngeof) return -1; //The data ran out
                 putbuf(&slidebuf[(slider-16384)&32767],16384); slider += 16384;
                 if ((yplc >= kp_yres) && (intlac < 2)) goto kpngrend_goodret;
             }
 
             k = peekbits(LOGQHUFSIZ0);
             if (qhufbit0[k]) { i = qhufval0[k]; suckbits((int32_t)qhufbit0[k]); }
-            else i = hufgetsym(ibuf0,nbuf0);
+            else { i = hufgetsym(ibuf0,nbuf0); if (i < 0) return -1; }
             //else i = hufgetsym_skipb(ibuf0,nbuf0,LOGQHUFSIZ0,qhuf0v); //hufgetsym_skipb related code
 
             if (i < 256) { slidebuf[(slidew++)&32767] = (uint8_t)i; continue; }
             if (i == 256) break;
+            if (i > 285) return -1; //Lengths are 257-285
             i = getbits(hxbit[i+30-257][0]) + hxbit[i+30-257][1];
 
             k = peekbits(LOGQHUFSIZ1);
             if (qhufbit1[k]) { j = qhufval1[k]; suckbits((int32_t)qhufbit1[k]); }
-            else j = hufgetsym(ibuf1,nbuf1);
+            else { j = hufgetsym(ibuf1,nbuf1); if (j < 0) return -1; }
             //else j = hufgetsym_skipb(ibuf1,nbuf1,LOGQHUFSIZ1,qhuf1v); //hufgetsym_skipb related code
 
             j = getbits(hxbit[j][0]) + hxbit[j][1];
@@ -1146,6 +1179,10 @@ static void invdct8x8(int32_t *dc, uint8_t dcflag)
     while (dc < edc);
 }
 
+// A chroma value as an index into crmul[] and cbmul[] (4096 entries, read at +2048 and +2049): a picture's own stay
+// well inside, a corrupt file's coefficients can give any
+#define KPEG_CHROMA(v) clamp(((v)>>(20-1))&~1, -2048, 2046)
+
 static void yrbrend(int32_t x, int32_t y, int32_t *ldct)
 {
     int32_t i, j, ox, oy, xx, yy, xxx, yyy, xxxend, yyyend, yv, cr = 0, cb = 0, *odc, *dc, *dc2;
@@ -1171,8 +1208,8 @@ static void yrbrend(int32_t x, int32_t y, int32_t *ldct)
                     for (xxx=0; xxx<8; xxx++)
                     {
                         yv = dc[xxx];
-                        cr = (dc2[xxx+64]>>(20-1))&~1;
-                        cb = (dc2[xxx   ]>>(20-1))&~1;
+                        cr = KPEG_CHROMA(dc2[xxx+64]);
+                        cb = KPEG_CHROMA(dc2[xxx   ]);
                         ((int32_t *)p)[xxx] = colclipup16[(unsigned)(yv+crmul[cr+2048])>>22]+
                                               colclipup8[(unsigned)(yv+crmul[cr+2049]+cbmul[cb+2048])>>22]+
                                               colclip[(unsigned)(yv+cbmul[cb+2049])>>22];
@@ -1189,8 +1226,8 @@ static void yrbrend(int32_t x, int32_t y, int32_t *ldct)
                     for (xxx=0; xxx<8; xxx+=2)
                     {
                         yv = dc[xxx];
-                        cr = (dc2[(xxx>>1)+64]>>(20-1))&~1;
-                        cb = (dc2[(xxx>>1)]>>(20-1))&~1;
+                        cr = KPEG_CHROMA(dc2[(xxx>>1)+64]);
+                        cb = KPEG_CHROMA(dc2[(xxx>>1)]);
                         i = crmul[cr+2049]+cbmul[cb+2048];
                         cr = crmul[cr+2048];
                         cb = cbmul[cb+2049];
@@ -1219,8 +1256,8 @@ static void yrbrend(int32_t x, int32_t y, int32_t *ldct)
                         if (!j)
                         {
                             j = lcomphsamp[0];
-                            cr = (dc2[i+64]>>(20-1))&~1;
-                            cb = (dc2[i   ]>>(20-1))&~1;
+                            cr = KPEG_CHROMA(dc2[i+64]);
+                            cb = KPEG_CHROMA(dc2[i   ]);
                             i++;
                         }
                         ((int32_t *)p)[xxx] = colclipup16[(unsigned)(yv+crmul[cr+2048])>>22]+
@@ -1237,12 +1274,17 @@ static void yrbrend(int32_t x, int32_t y, int32_t *ldct)
 }
 void (*kplib_yrbrend_func)(int32_t,int32_t,int32_t *) = yrbrend;
 
+// Past the end of the file it reads zeros: kfileptr still advances, so the scan's "rest of file is missing" check stops
+// where it did when this read whatever followed the buffer
 #define KPEG_GETBITS(curbits, minbits, num, kfileptr, kfileend)\
     while (curbits < minbits)\
     {\
-        ch = *kfileptr++; num = (num<<8)+((int)ch); curbits += 8;\
+        ch = (kfileptr < kfileend) ? *kfileptr : 0; kfileptr++; num = (num<<8)+((int)ch); curbits += 8;\
         if (ch == 255) { kfileptr++; if (kfileptr >= kfileend) { num <<= 8; curbits += 8; /*Hack to prevent read overrun on valid JPG by stuffing extra byte*/ } }\
     }
+
+// A file whose tables, components or scans don't fit what the decoder holds is refused
+#define KPEG_FAIL() do { Xfree(dctbuf); return -1; } while (0)
 
 
 static int32_t kpegrend(const char *kfilebuf, int32_t kfilength,
@@ -1272,18 +1314,23 @@ static int32_t kpegrend(const char *kfilebuf, int32_t kfilength,
     do
     {
         ch = *kfileptr++; if (ch != 255) continue;
-        do { marker = *kfileptr++; }
+        do { marker = (kfileptr < kfileend) ? *kfileptr++ : 0xd9; }
         while (marker == 255);
         if (marker != 0xd9) //Don't read past end of buffer
         {
+            if (kfileend-kfileptr < 2) break;
             leng = ((intptr_t)kfileptr[0]<<8)+(intptr_t)kfileptr[1]-2;
             kfileptr += 2;
+            // a segment cut off by the end of the file ends it (a negative length steps back, as it always did)
+            if (leng > kfileend-kfileptr) break;
         }
         //printf("fileoffs=%08x, marker=%02x,leng=%d",((int32_t)kfileptr)-((int32_t)kfilebuf)-2,marker,leng);
         switch (marker)
         {
         case 0xc0: case 0xc1: case 0xc2:
                         //processit!
+            // dctbuf was made for the first frame's size and components
+            if ((dctbuf) || (leng < 6)) KPEG_FAIL();
                         kfileptr++; //numbits = *kfileptr++;
 
             ydim = B_BIG16(B_UNBUF16(&kfileptr[0]));
@@ -1295,14 +1342,21 @@ static int32_t kpegrend(const char *kfilebuf, int32_t kfilength,
             kp_xres = daxres;
             kp_yres = dayres;
             gnumcomponents = kfileptr[4];
+            if ((gnumcomponents < 1) || (gnumcomponents > 4) || (leng < 6+gnumcomponents*3)) KPEG_FAIL();
             kfileptr += 5;
             ghsampmax = gvsampmax = glhsampmax = glvsampmax = 0;
-            for (z=0; z<gnumcomponents; z++)
+            for (z=zz=0; z<gnumcomponents; z++)
             {
                 gcompid[z] = kfileptr[0];
                 gcomphsamp[z] = (kfileptr[1]>>4);
                 gcompvsamp[z] = (kfileptr[1]&15);
                 gcompquantab[z] = kfileptr[2];
+                // Sampling factors of 1, 2 or 4 (the shifts below need a power of two), none above the first
+                // component's (both renderers step by its blocks), at most 10 blocks in all (dct[] has 12) and
+                // one of the 4 quantization tables
+                if ((!((1<<gcomphsamp[z])&0x16)) || (!((1<<gcompvsamp[z])&0x16)) ||
+                    (gcomphsamp[z] > gcomphsamp[0]) || (gcompvsamp[z] > gcompvsamp[0]) ||
+                    ((zz += gcomphsamp[z]*gcompvsamp[z]) > 10) || (gcompquantab[z] >= 4)) KPEG_FAIL();
                 for (i=0; i<8; i++) if (gcomphsamp[z] == pow2long[i]) { gcomphsampshift[z] = i; break; }
                 for (i=0; i<8; i++) if (gcompvsamp[z] == pow2long[i]) { gcompvsampshift[z] = i; break; }
                 if (gcomphsamp[z] > ghsampmax) { ghsampmax = gcomphsamp[z]; glhsampmax = gcomphsampshift[z]; }
@@ -1314,11 +1368,23 @@ static int32_t kpegrend(const char *kfilebuf, int32_t kfilength,
         case 0xc4:  //Huffman table
                 do
                 {
+                    if (leng < 17) KPEG_FAIL();
                     ch = *kfileptr++; leng--;
+                    // class 0 (DC) or 1 (AC), table 0 to 3: hufnumatbit[] and the others have 8 rows
+                    if ((ch&0xec) != 0) KPEG_FAIL();
                     if (ch >= 16) { index = ch-12; }
                     else { index = ch; }
                     Bmemcpy((void *)&hufnumatbit[index][1],(void const *)kfileptr,16); kfileptr += 16;
                     leng -= 16;
+
+                    // the values must be in the segment and fit huftable[][256], and the codes up to 10 bits
+                    // hufquickval[][1024]: more than that is no Huffman code
+                    for (i=1,j=0,v=0; i<=16; i++)
+                    {
+                        j += hufnumatbit[index][i];
+                        if (i <= 10) v += hufnumatbit[index][i]<<(10-i);
+                    }
+                    if ((j > 256) || (j > leng) || (v > 1024)) KPEG_FAIL();
 
                     v = 0; hufcnt[index] = 0;
                     hufquickcnt[index] = 0;
@@ -1347,9 +1413,12 @@ static int32_t kpegrend(const char *kfilebuf, int32_t kfilength,
         case 0xdb:
                 do
                 {
+                    if (leng < 1) KPEG_FAIL();
                     ch = *kfileptr++; leng--;
                     index = (ch&15);
                     prec = (ch>>4);
+                    // quantab[] has 4 tables; 8- or 16-bit values, all 64 in the segment
+                    if ((index >= 4) || (prec >= 2) || (leng < (64<<prec))) KPEG_FAIL();
                     for (z=0; z<64; z++)
                     {
                         v = (int32_t)(*kfileptr++);
@@ -1365,6 +1434,7 @@ static int32_t kpegrend(const char *kfilebuf, int32_t kfilength,
                 while (leng > 0);
             break;
         case 0xdd:
+                if (leng < 2) KPEG_FAIL();
                 restartinterval = B_BIG16(B_UNBUF16(&kfileptr[0]));
             kfileptr += leng;
             break;
@@ -1372,12 +1442,15 @@ static int32_t kpegrend(const char *kfilebuf, int32_t kfilength,
                 if ((xdim <= 0) || (ydim <= 0)) { Xfree(dctbuf); return -1; }
 
             lnumcomponents = (int32_t)(*kfileptr++); if (!lnumcomponents) { Xfree(dctbuf); return -1; }
+            // a scan takes some of the frame's components, each with one of the 4 DC and 4 AC tables
+            if ((lnumcomponents > gnumcomponents) || (leng < 1+lnumcomponents*2+3)) KPEG_FAIL();
             if (lnumcomponents > 1) kcoltype = 2;
             for (z=0; z<lnumcomponents; z++)
             {
                 lcompid[z] = kfileptr[0];
                 lcompdc[z] = (kfileptr[1]>>4);
                 lcompac[z] = (kfileptr[1]&15);
+                if ((lcompdc[z] >= 4) || (lcompac[z] >= 4)) KPEG_FAIL();
                 kfileptr += 2;
             }
 
@@ -1387,22 +1460,34 @@ static int32_t kpegrend(const char *kfilebuf, int32_t kfilength,
             Al = (kfileptr[2]&15);
             kfileptr += 3;
             //printf("passcnt=%d, Ss=%d, Se=%d, Ah=%d, Al=%d\n",passcnt,Ss,Se,Ah,Al);
+            // the coefficients of a block are 0 to 63
+            if ((Ss > Se) || (Se > 63)) KPEG_FAIL();
 
             if ((!passcnt) && ((Ss) || (Se != 63) || (Ah) || (Al)))
             {
-                for (z=zz=0; z<gnumcomponents; z++)
+                int64_t blocks = 0;
+                for (z=0; z<gnumcomponents; z++)
                 {
                     dctx[z] = ((xdim+(ghsampmax<<3)-1)>>(glhsampmax+3)) << gcomphsampshift[z];
                     dcty[z] = ((ydim+(gvsampmax<<3)-1)>>(glvsampmax+3)) << gcompvsampshift[z];
-                    zz += dctx[z]*dcty[z];
+                    blocks += (int64_t)dctx[z]*dcty[z];
                 }
-                z = zz*64*sizeof(int16_t);
+                // 64 int16_t a block, sized in an int
+                if (blocks > INT32_MAX/(64*(int64_t)sizeof(int16_t))) return -1;
+                z = (int32_t)blocks*64*sizeof(int16_t);
                 dctbuf = (int16_t *)Xmalloc(z); if (!dctbuf) return -1;
                 Bmemset(dctbuf,0,z);
                 for (z=zz=0; z<gnumcomponents; z++) { dctptr[z] = &dctbuf[zz*64]; zz += dctx[z]*dcty[z]; }
             }
 
             glhstep = glvstep = 0x7fffffff;
+            for (z=0; z<lnumcomponents; z++)
+            {
+                // a component the frame lacks would leave its block pointer and sampling unset
+                for (zz=0; zz<gnumcomponents; zz++)
+                    if (lcompid[z] == gcompid[zz]) break;
+                if (zz == gnumcomponents) KPEG_FAIL();
+            }
             for (z=0; z<lnumcomponents; z++)
                 for (zz=0; zz<gnumcomponents; zz++)
                     if (lcompid[z] == gcompid[zz])
@@ -1464,6 +1549,8 @@ static int32_t kpegrend(const char *kfilebuf, int32_t kfilength,
                                             { daval = hufquickval[lcompdc[c]][i]; curbits -= hufquickbits[lcompdc[c]][i]; }
                                         else { huffgetval(lcompdc[c],curbits,num,&daval,&dabits); curbits -= dabits; }
 
+                                        // a DC difference has at most 11 bits (15 for 12-bit samples): pow2mask[] has 32
+                                        if (daval > 15) KPEG_FAIL();
                                         if (daval)
                                         {
                                             KPEG_GETBITS(curbits, daval, num, kfileptr, kfileend);
@@ -1522,7 +1609,8 @@ static int32_t kpegrend(const char *kfilebuf, int32_t kfilength,
                                                 z++;
                                             }
                                             while (z <= Se);
-                                            if (daval) dcs[z] = (int16_t)daval;
+                                            // past Se the run ran out of the block (z 64 is the next block's DC)
+                                            if ((daval) && (z <= Se)) dcs[z] = (int16_t)daval;
                                         }
                                         else
                                         {
@@ -1562,7 +1650,7 @@ static int32_t kpegrend(const char *kfilebuf, int32_t kfilength,
                     if (!restartcnt)
                     {
                         kfileptr += 1-(curbits>>3); curbits = 0;
-                        if ((kfileptr[-2] != 255) || (kfileptr[-1] != marker)) kfileptr--;
+                        if ((kfileptr > kfileend) || (kfileptr[-2] != 255) || (kfileptr[-1] != marker)) kfileptr--;
                         marker++; if (marker >= 0xd8) marker = 0xd0;
                         restartcnt = restartinterval;
                         for (i=0; i<4; i++) lastdc[i] = 0;
@@ -1620,42 +1708,49 @@ static int32_t kgifrend(const char *kfilebuf, int32_t kfilelength,
                         intptr_t dakpframeplace, int32_t dakpbytesperline, int32_t daxres, int32_t dayres)
 {
     int32_t i, x, y, xsiz, ysiz, yinc, xend, xspan, yspan, currstr, numbitgoal;
-    int32_t lzcols, dat, blocklen, bitcnt, xoff, transcol;
+    int32_t lzcols, dat, blocklen, bitcnt, xoff, transcol, dataend = 0;
     intptr_t yoff;
     char numbits, startnumbits, chunkind, ilacefirst;
     const uint8_t *ptr, *cptr = NULL;
+    const uint8_t *const end = (uint8_t const *)&kfilebuf[kfilelength];
     int32_t daglobxoffs = 0, daglobyoffs = 0;
-
-    UNREFERENCED_PARAMETER(kfilelength);
 
     kcoltype = 3; bitdepth = 8; //For PNGOUT
 
+    if (kfilelength < 13) return -1;
     if ((kfilebuf[0] != 'G') || (kfilebuf[1] != 'I') || (kfilebuf[2] != 'F')) return -1;
     paleng = (1<<((kfilebuf[10]&7)+1));
     ptr = (uint8_t const *)&kfilebuf[13];
-    if (kfilebuf[10]&128) { cptr = ptr; ptr += paleng*3; }
+    if (kfilebuf[10]&128) { if (end-ptr < paleng*3) return -1; cptr = ptr; ptr += paleng*3; }
     transcol = -1;
-    while ((chunkind = *ptr++) == '!')
+    while (1)
     {
+        if (ptr >= end) return -1;
+        if ((chunkind = *ptr++) != '!') break;
         //! 0xf9 leng flags ? ? transcol
-        if (ptr[0] == 0xf9) { if (ptr[2]&1) transcol = (int32_t)(((uint8_t)ptr[5])); }
+        if (end-ptr < 2) return -1;
+        if ((ptr[0] == 0xf9) && (end-ptr >= 6)) { if (ptr[2]&1) transcol = (int32_t)(((uint8_t)ptr[5])); }
         ptr++;
-        do { i = *ptr++; ptr += i; }
+        do { if (ptr >= end) return -1; i = *ptr++; if (i > end-ptr) return -1; ptr += i; }
         while (i);
     }
     if (chunkind != ',') return -1;
 
+    if (end-ptr < 9) return -1;
     xoff = B_LITTLE16(B_UNBUF16(&ptr[0]));
     yoff = B_LITTLE16(B_UNBUF16(&ptr[2]));
     xspan = B_LITTLE16(B_UNBUF16(&ptr[4]));
     yspan = B_LITTLE16(B_UNBUF16(&ptr[6])); ptr += 9;
+    if ((xspan == 0) || (yspan == 0)) return -1;
     if (ptr[-1]&64) { yinc = 8; ilacefirst = 1; }
     else { yinc = 1; ilacefirst = 0; }
     if (ptr[-1]&128)
     {
         paleng = (1<<((ptr[-1]&7)+1));
+        if (end-ptr < paleng*3) return -1;
         cptr = ptr; ptr += paleng*3;
     }
+    if (!cptr) paleng = 0; //Neither a global nor a local colour table: black
 
     for (i=0; i<paleng; i++)
         palcol[i] = B_LITTLE32((((int32_t)cptr[i*3])<<16) + (((int32_t)cptr[i*3+1])<<8) + ((int32_t)cptr[i*3+2]) + 0xff000000);
@@ -1679,21 +1774,30 @@ static int32_t kgifrend(const char *kfilebuf, int32_t kfilelength,
     else
         { x = daglobxoffs+0x80000000; xend = xspan+0x80000000; }
 
+    //The LZW minimum code size: the codes are at most 12 bits, so prefix[] and suffix[] hold 1<<11 colours
+    if ((ptr >= end) || (*ptr < 1) || (*ptr > 11)) return -1;
     lzcols = (1<<(*ptr)); startnumbits = (uint8_t)((*ptr)+1); ptr++;
     for (i=lzcols-1; i>=0; i--) { suffix[i] = (uint8_t)(prefix[i] = i); }
     currstr = lzcols+2; numbits = startnumbits; numbitgoal = (lzcols<<1);
-    blocklen = *ptr++;
+    //The data blocks, up to a block of length 0 or the end of the file, whichever is first
+    blocklen = (ptr < end) ? (int32_t)*ptr++ : 0;
+    blocklen = (int32_t)min<intptr_t>(blocklen, end-ptr); if (!blocklen) dataend = 1;
     Bmemcpy(filbuffer,ptr,blocklen); ptr += blocklen;
     bitcnt = 0;
     while (1)
     {
         dat = (B_LITTLE32(B_UNBUF32(&filbuffer[bitcnt>>3]))>>(bitcnt&7)) & (numbitgoal-1);
         bitcnt += numbits;
-        if ((bitcnt>>3) > blocklen-3)
+        if (dataend)
+        {
+            if (bitcnt > (blocklen<<3)) return -1; //The data ended before the picture
+        }
+        else if ((bitcnt>>3) > blocklen-3)
         {
             B_BUF16(filbuffer, B_UNBUF16(&filbuffer[bitcnt>>3]));
             i = blocklen-(bitcnt>>3);
-            blocklen = (int32_t)*ptr++;
+            blocklen = (ptr < end) ? (int32_t)*ptr++ : 0;
+            blocklen = (int32_t)min<intptr_t>(blocklen, end-ptr); if (!blocklen) dataend = 1;
             Bmemcpy(&filbuffer[i],ptr,blocklen); ptr += blocklen;
             bitcnt &= 7; blocklen += i;
         }
@@ -1702,6 +1806,8 @@ static int32_t kgifrend(const char *kfilebuf, int32_t kfilelength,
             currstr = lzcols+2; numbits = startnumbits; numbitgoal = (lzcols<<1);
             continue;
         }
+        if (dat == lzcols+1) return 0; //End of information
+        if (dat >= currstr) return -1; //An entry that doesn't exist yet (currstr-1 is being made)
         if ((currstr == numbitgoal) && (numbits < 12))
             { numbits++; numbitgoal <<= 1; }
 
@@ -1732,7 +1838,9 @@ static int32_t kgifrend(const char *kfilebuf, int32_t kfilelength,
                     { x = daglobxoffs+0x80000000; xend = xspan+0x80000000; }
             }
         }
-        currstr++;
+        //A full table (4096 entries) stays as it is until a clear code; prefix[4097] and suffix[4096-4097] take
+        //the writes meanwhile
+        if (currstr < 4097) currstr++;
     }
 }
 
@@ -1782,13 +1890,16 @@ static int32_t kcelrend(const char *buf, int32_t fleng,
 //===============================  CEL ends ==================================
 //=============================  TARGA begins ================================
 
+static const uint8_t tgablack[4] = { 0, 0, 0, 0xff }; //Black, opaque at every pixel size
+
 static int32_t ktgarend(const char *header, int32_t fleng,
                         intptr_t dakpframeplace, int32_t dakpbytesperline, int32_t daxres, int32_t dayres)
 {
-    int32_t i = 0, x, y, pi, xi, yi, x0, x1, y0, y1, xsiz, ysiz, rlestat, colbyte, pixbyte;
+    int32_t i = 0, x, y, pi, xi, yi, x0, x1, y0, y1, xsiz, ysiz, rlestat, colbyte, pixbyte, mapfirst = 0, maplen = 0;
     intptr_t p;
 
     const uint8_t *fptr, *cptr = NULL, *nptr;
+    const uint8_t *const end = (uint8_t const *)&header[fleng];
 
     //Ugly and unreliable identification for .TGA!
     if ((fleng < 19) || (header[1]&0xfe)) return -1;
@@ -1796,16 +1907,21 @@ static int32_t ktgarend(const char *header, int32_t fleng,
     if ((header[16]&7) || (header[16] == 0) || (header[16] > 32)) return -1;
     if (header[17]&0xc0) return -1;
 
-    fptr = (uint8_t const *)&header[header[0]+18];
+    if (((uint8_t)header[0])+18 > fleng) return -1;
+    fptr = (uint8_t const *)&header[((uint8_t)header[0])+18];
     xsiz = B_LITTLE16(B_UNBUF16(&header[12])); if (xsiz <= 0) return -1;
     ysiz = B_LITTLE16(B_UNBUF16(&header[14])); if (ysiz <= 0) return -1;
     colbyte = ((((int32_t)header[16])+7)>>3);
 
     if (header[1] == 1)
     {
-        pixbyte = ((((int32_t)header[7])+7)>>3);
-        cptr = &fptr[-B_LITTLE16(B_UNBUF16(&header[3]))*pixbyte];
-        fptr += B_LITTLE16(B_UNBUF16(&header[5]))*pixbyte;
+        pixbyte = ((((int32_t)(uint8_t)header[7])+7)>>3);
+        if ((pixbyte < 1) || (pixbyte > 4)) return -1;
+        mapfirst = B_LITTLE16(B_UNBUF16(&header[3]));
+        maplen = B_LITTLE16(B_UNBUF16(&header[5]));
+        if (maplen*pixbyte > end-fptr) return -1; //The colour map must be in the file
+        cptr = fptr;
+        fptr += maplen*pixbyte;
     }
     else pixbyte = colbyte;
 
@@ -1834,12 +1950,14 @@ static int32_t ktgarend(const char *header, int32_t fleng,
         {
             if (rlestat < 128)
             {
-                if ((rlestat&127) == 127) { rlestat = (int32_t)fptr[0]; fptr++; }
+                if ((rlestat&127) == 127) { if (fptr >= end) return -1; rlestat = (int32_t)fptr[0]; fptr++; }
+                if (end-fptr < colbyte) return -1; //The data ended before the picture
                 if (header[1] == 1)
                 {
                     if (colbyte == 1) i = fptr[0];
                     else i = B_LITTLE16(B_UNBUF16(&fptr[0]));
-                    nptr = &cptr[i*pixbyte];
+                    //An index the colour map doesn't hold is drawn black (it read its colour from outside the map)
+                    nptr = ((uint32_t)(i-mapfirst) < (uint32_t)maplen) ? &cptr[(i-mapfirst)*pixbyte] : tgablack;
                 }
                 else nptr = fptr;
 
@@ -1849,7 +1967,7 @@ static int32_t ktgarend(const char *header, int32_t fleng,
                 case 2: i = B_LITTLE16(B_UNBUF16(&nptr[0]));
                     i = B_LITTLE32(((i&0x7c00)<<9) + ((i&0x03e0)<<6) + ((i&0x001f)<<3) + 0xff000000);
                     break;
-                case 3: i = (B_UNBUF32(&nptr[0])) | B_LITTLE32(0xff000000); break;
+                case 3: i = B_LITTLE32(nptr[0] + (nptr[1]<<8) + (nptr[2]<<16) + 0xff000000); break; //(3 bytes)
                 case 4: i = (B_UNBUF32(&nptr[0])); break;
                 }
                 fptr += colbyte;
@@ -1888,9 +2006,9 @@ static int32_t kbmprend(const char *buf, int32_t fleng,
     int32_t i, j, x, y, x0, x1, y0, y1, rastoff, headsiz, xsiz, ysiz, cdim, comp, cptrinc, *lptr;
     const char *cptr;
 
-    UNREFERENCED_PARAMETER(fleng);
-
+    if (fleng < 26) return -1;
     headsiz = B_UNBUF32(&buf[14]);
+    if ((headsiz < 12) || (headsiz > fleng-14)) return -1; //The header must be in the file
     if (headsiz == B_LITTLE32(12)) //OS/2 1.x (old format)
     {
         if (B_UNBUF16(&buf[22]) != B_LITTLE16(1)) return -1;
@@ -1901,24 +2019,28 @@ static int32_t kbmprend(const char *buf, int32_t fleng,
     }
     else //All newer formats...
     {
+        if (fleng < 34) return -1;
         if (B_UNBUF16(&buf[26]) != B_LITTLE16(1)) return -1;
         xsiz = B_LITTLE32(B_UNBUF32(&buf[18]));
         ysiz = B_LITTLE32(B_UNBUF32(&buf[22]));
         cdim = B_LITTLE16(B_UNBUF16(&buf[28]));
         comp = B_LITTLE32(B_UNBUF32(&buf[30]));
     }
-    if ((xsiz <= 0) || (!ysiz)) return -1;
-    //cdim must be: (1,4,8,16,24,32)
-    if (((uint32_t)(cdim-1) >= (uint32_t)32) || (!((1<<cdim)&0x1010113))) return -1;
+    if ((xsiz <= 0) || (!ysiz) || (ysiz == INT32_MIN)) return -1;
+    if ((cdim != 1) && (cdim != 4) && (cdim != 8) && (cdim != 16) && (cdim != 24) && (cdim != 32)) return -1;
     if ((comp != 0) && (comp != 3)) return -1;
 
     rastoff = B_LITTLE32(B_UNBUF32(&buf[10]));
+    //The rows must be in the file (the last one may lack its padding)
+    int64_t const rowbytes = ((((int64_t)xsiz*cdim)+31)>>3)&~3;
+    if ((rastoff < 0) || (rastoff > fleng) ||
+        (rowbytes*(klabs(ysiz)-1) + ((((int64_t)xsiz*cdim)+7)>>3) > fleng-rastoff)) return -1;
 
     if (cdim < 16)
     {
         if (cdim == 2) { palcol[0] = 0xffffffff; palcol[1] = B_LITTLE32(0xff000000); }
         if (headsiz == B_LITTLE32(12)) j = 3; else j = 4;
-        for (i=0,cptr=&buf[headsiz+14]; cptr<&buf[rastoff]; i++,cptr+=j)
+        for (i=0,cptr=&buf[headsiz+14]; (i<256) && (cptr<&buf[rastoff]) && (&buf[fleng]-cptr >= 4); i++,cptr+=j)
             palcol[i] = ((B_UNBUF32(&cptr[0]))|B_LITTLE32(0xff000000));
         kcoltype = 3; bitdepth = (int8_t)cdim; paleng = i; //For PNGOUT
     }
@@ -1932,6 +2054,7 @@ static int32_t kbmprend(const char *buf, int32_t fleng,
         }
         if (comp == 3) //BI_BITFIELD (RGB masks)
         {
+            if (headsiz+26 > fleng) return -1;
             for (i=0; i<3; i++)
             {
                 j = B_UNBUF32(&buf[headsiz+(i<<2)+14]);
@@ -1955,7 +2078,7 @@ static int32_t kbmprend(const char *buf, int32_t fleng,
         palcol[5] = (-(1<<(8-palcol[5]))&0x000000ff);
     }
 
-    cptrinc = (((xsiz*cdim+31)>>3)&~3); cptr = &buf[rastoff];
+    cptrinc = (int32_t)rowbytes; cptr = &buf[rastoff];
     if (ysiz < 0) { ysiz = -ysiz; }
     else { cptr = &cptr[(ysiz-1)*cptrinc]; cptrinc = -cptrinc; }
 
@@ -1978,7 +2101,10 @@ static int32_t kbmprend(const char *buf, int32_t fleng,
                               (klrotl(i,palcol[1])&palcol[4]) +
                               (klrotl(i,palcol[2])&palcol[5]) + B_LITTLE32(0xff000000);
                 } break;
-        case 24: for (x=x0; x<x1; x++) lptr[x] = ((B_UNBUF32(&cptr[x*3]))|B_LITTLE32(0xff000000)); break;
+        case 24: for (x=x0; x<x1; x++) //(3 bytes, so the last pixel of a row without padding is in the file)
+                    lptr[x] = B_LITTLE32((uint8_t)cptr[x*3] + ((uint8_t)cptr[x*3+1]<<8) + ((uint8_t)cptr[x*3+2]<<16) +
+                                         0xff000000);
+                break;
         case 32: for (x=x0; x<x1; x++)
                 {
                     i = (B_UNBUF32(&cptr[x<<2]));
@@ -2001,7 +2127,9 @@ static int32_t kpcxrend(const char *buf, int32_t fleng,
     intptr_t p,i;
     uint8_t c;
     uint8_t const *cptr;
+    uint8_t const *const end = (uint8_t const *)&buf[fleng];
 
+    if (fleng < 128) return -1;
     if (B_UNBUF32(buf) != B_LITTLE32(0x0801050au)) return -1;
     xsiz = B_LITTLE16(B_UNBUF16(&buf[ 8]))-B_LITTLE16(B_UNBUF16(&buf[4]))+1; if (xsiz <= 0) return -1;
     ysiz = B_LITTLE16(B_UNBUF16(&buf[10]))-B_LITTLE16(B_UNBUF16(&buf[6]))+1; if (ysiz <= 0) return -1;
@@ -2011,6 +2139,7 @@ static int32_t kpcxrend(const char *buf, int32_t fleng,
     if (nplanes == 1)
     {
         //if (buf[fleng-769] != 12) return -1; //Some PCX are buggy!
+        if (fleng < 128+768) return -1; //The palette: the last 768 bytes, after the header
         cptr = (uint8_t const *)&buf[fleng-768];
         for (i=0; i<256; i++)
         {
@@ -2045,7 +2174,8 @@ static int32_t kpcxrend(const char *buf, int32_t fleng,
     {
         do
         {
-            c = *cptr++; if (c < 192) i = 1; else { i = (c&63); c = *cptr++; }
+            if (cptr >= end) return -1; //The data ended before the picture
+            c = *cptr++; if (c < 192) i = 1; else { if (cptr >= end) return -1; i = (c&63); c = *cptr++; }
             j = palcol[(int32_t)c];
             for (; i; i--)
             {
@@ -2060,7 +2190,8 @@ static int32_t kpcxrend(const char *buf, int32_t fleng,
     {
         do
         {
-            c = *cptr++; if (c < 192) i = 1; else { i = (c&63); c = *cptr++; }
+            if (cptr >= end) return -1; //The data ended before the picture
+            c = *cptr++; if (c < 192) i = 1; else { if (cptr >= end) return -1; i = (c&63); c = *cptr++; }
             for (; i; i--)
             {
                 if ((uint32_t)y < (uint32_t)dayres)
@@ -2252,6 +2383,7 @@ void kpgetdim(const char *buf, int32_t leng, int32_t *xsiz, int32_t *ysiz)
         }
         else if ((ubuf[0] == 'B') && (ubuf[1] == 'M')) //.BMP
         {
+            if (leng < 28) return;
             if (B_UNBUF32(&buf[14]) == B_LITTLE32(12u)) //OS/2 1.x (old format)
             {
                 if (B_UNBUF16(&buf[22]) != B_LITTLE16(1)) return;
@@ -2298,6 +2430,7 @@ int32_t kprender(const char *buf, int32_t leng, intptr_t frameptr, int32_t bpl,
 {
     uint8_t const *ubuf = (uint8_t const *)buf;
 
+    if (leng < 16) return -1; //(as kpgetdim())
     paleng = 0; bakcol = 0; numhufblocks = zlibcompflags = 0; filtype = -1;
 
     if (B_UNBUF16(&ubuf[0]) == B_LITTLE16(0x5089)) //.PNG
@@ -2954,12 +3087,18 @@ int32_t kzread(void *buffer, int32_t leng)
                 while (j < k)
                 {
                     i = hufgetsym(ibuf0,nbuf0);
-                    if (i < 16) { clen[j++] = i; continue; }
+                    if ((uint32_t)i < 16) { clen[j++] = i; continue; }
+                    if (i < 0) return -1;
+                    //A repeat must follow a length and stay inside the hlit+hdist lengths
                     if (i == 16)
-                        { for (i=getbits(2)+3; i; i--) { clen[j] = clen[j-1]; j++; } }
+                    {
+                        i = getbits(2)+3; if ((j == 0) || (j+i > k)) return -1;
+                        for (; i; i--) { clen[j] = clen[j-1]; j++; }
+                    }
                     else
                     {
                         if (i == 17) i = getbits(3)+3; else i = getbits(7)+11;
+                        if (j+i > k) return -1;
                         for (; i; i--) clen[j++] = 0;
                     }
                 }
@@ -2985,15 +3124,16 @@ int32_t kzread(void *buffer, int32_t leng)
 
                 k = peekbits(LOGQHUFSIZ0);
                 if (qhufbit0[k]) { i = qhufval0[k]; suckbits((int32_t)qhufbit0[k]); }
-                else i = hufgetsym(ibuf0,nbuf0);
+                else { i = hufgetsym(ibuf0,nbuf0); if (i < 0) return -1; }
 
                 if (i < 256) { slidebuf[(gslidew++)&32767] = (uint8_t)i; continue; }
                 if (i == 256) break;
+                if (i > 285) return -1; //Lengths are 257-285
                 i = getbits(hxbit[i+30-257][0]) + hxbit[i+30-257][1];
 
                 k = peekbits(LOGQHUFSIZ1);
                 if (qhufbit1[k]) { j = qhufval1[k]; suckbits((int32_t)qhufbit1[k]); }
-                else j = hufgetsym(ibuf1,nbuf1);
+                else { j = hufgetsym(ibuf1,nbuf1); if (j < 0) return -1; }
 
                 j = getbits(hxbit[j][0]) + hxbit[j][1];
                 for (; i; i--,gslidew++) slidebuf[gslidew&32767] = slidebuf[(gslidew-j)&32767];
@@ -3042,6 +3182,10 @@ void kpzdecode(int32_t const leng, intptr_t * const pic, int32_t * const xsiz, i
     *pic = 0;
 
     kpgetdim(kpzbuf, leng, xsiz, ysiz);
+
+    // the picture's bytes in an int, as the allocation and kprender()'s bytes per line count them
+    if ((*xsiz <= 0) || (*ysiz <= 0) || ((int64_t)*xsiz * *ysiz > INT32_MAX/4))
+        return;
 
     *pic = (intptr_t)Xmalloc(*ysiz * ((*xsiz)<<2));
     if (!*pic)

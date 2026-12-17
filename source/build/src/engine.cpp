@@ -223,15 +223,18 @@ invalid:
 
         kpgetdim(kpzbuf, length, &xsiz, &ysiz);
 
-        if (EDUKE32_PREDICT_FALSE((xsiz <= 0) | (ysiz <= 0)))
+        // The renderer keeps the picture's size in 16 bits (tsiz << upscale), and its bytes are counted in an int
+        if (EDUKE32_PREDICT_FALSE((xsiz <= 0) | (ysiz <= 0) | (xsiz > INT16_MAX) | (ysiz > INT16_MAX) ||
+                                  ((int64_t)xsiz * ysiz > INT32_MAX / 4)))
             goto invalid;
 
         vec2_16_t upscale = {};
+        vec2_t    bigsiz  = { tsiz.x, tsiz.y };  // doubled in an int: a vec2_16_t wraps and then stays 0
 
-        while (tsiz.x < xsiz) { tsiz.x <<= 1; upscale.x++; }
-        while (tsiz.y < ysiz) { tsiz.y <<= 1; upscale.y++; }
+        while (bigsiz.x < xsiz) { bigsiz.x <<= 1; upscale.x++; }
+        while (bigsiz.y < ysiz) { bigsiz.y <<= 1; upscale.y++; }
 
-        if ((tsiz.x != xsiz) | (tsiz.y != ysiz) | !(upscale.x | upscale.y))
+        if ((bigsiz.x != xsiz) | (bigsiz.y != ysiz) | !(upscale.x | upscale.y))
             goto invalid;
 
         auto picptr = (palette_t *)Xmalloc(ysiz * (xsiz << 2));
