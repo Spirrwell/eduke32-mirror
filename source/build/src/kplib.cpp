@@ -179,8 +179,9 @@ static inline int32_t bitrev(int32_t b, int32_t c)
 #endif
 
 static uint8_t fakebuf[8];
-static uint8_t const *nfilptr;
-static int32_t nbitpos;
+static uint8_t const pngzeros[64] = { 0 };
+static uint8_t const *nfilptr, *filend;
+static int32_t nbitpos, pngeof;
 static void suckbitsnextblock()
 {
     if (zipfilmode)
@@ -196,21 +197,37 @@ static void suckbitsnextblock()
 
     if (nfilptr)
     {
+        if (nfilptr == &pngzeros[sizeof(pngzeros)-4]) pngeof = 1;
         filptr = nfilptr; nfilptr = 0;
         bitpos -= ((nbitpos-4)<<3);
         return;
     }
-    //if (n_from_suckbits < 4) will it crash?
+    if (pngeof) //Past the last IDAT chunk: more zeros
+    {
+        filptr = &pngzeros[sizeof(pngzeros)-4];
+        bitpos -= (((int32_t)sizeof(pngzeros)-4)<<3);
+        return;
+    }
 
     //|===|===|crc|lng|typ|===|===|
     //        \  fakebuf: /
     //          |===|===|
     //----x     O---x     O--------
-    nbitpos = B_BIG32(B_UNBUF32(&filptr[8]));
-    nfilptr = &filptr[nbitpos+12];
     B_BUF32(&fakebuf[0], B_UNBUF32(&filptr[0])); //Copy last dword of IDAT chunk
-    if (B_UNBUF32(&filptr[12]) == B_LITTLE32(0x54414449u)) //Copy 1st dword of next IDAT chunk
-        B_BUF32(&fakebuf[4], B_UNBUF32(&filptr[16]));
+    nbitpos = (filend-filptr >= 20) ? B_BIG32(B_UNBUF32(&filptr[8])) : -1;
+    //The next chunk must be an IDAT chunk in the file; if not, the data has run out (a broken file): the
+    //stream goes on with zeros, which end the decoding, instead of reading the chunks after it and past the file.
+    if ((nbitpos >= 0) && (B_UNBUF32(&filptr[12]) == B_LITTLE32(0x54414449u)) &&
+        (nbitpos <= min<intptr_t>(filend-filptr-20, INT32_MAX>>4)))
+    {
+        nfilptr = &filptr[nbitpos+12];
+        B_BUF32(&fakebuf[4], B_UNBUF32(&filptr[16])); //Copy 1st dword of next IDAT chunk
+    }
+    else
+    {
+        nbitpos = sizeof(pngzeros); nfilptr = &pngzeros[sizeof(pngzeros)-4];
+        B_BUF32(&fakebuf[4], 0);
+    }
     filptr = &fakebuf[4]; bitpos -= 32;
 }
 
@@ -224,8 +241,8 @@ static int32_t hufgetsym(int32_t *hitab, const int32_t *hbmax)
 
     v = n = 0;
     do { v = (v<<1)+getbits(1)+hbmax[n]-hbmax[n+1]; n++; }
-    while (v >= 0);
-    return hitab[hbmax[n]+v];
+    while ((v >= 0) && (n < 15));
+    return (v < 0) ? hitab[hbmax[n]+v] : -1;
 }
 
 //This did not result in a speed-up on P4-3.6Ghz (02/22/2005)
@@ -714,30 +731,35 @@ static int32_t kpngrend(const char *kfilebuf, int32_t kfilength,
                         intptr_t dakpframeplace, int32_t dakpbytesperline, int32_t daxres, int32_t dayres)
 {
     int32_t i, j, k, bfinal, btype, hlit, hdist, leng;
-    int32_t slidew, slider;
+    int32_t slidew, slider, gotihdr = 0;
     //int32_t qhuf0v, qhuf1v;
-
-    UNREFERENCED_PARAMETER(kfilength);
 
     if (!pnginited) { pnginited = 1; initpngtables(); }
 
     if ((B_UNBUF32(&kfilebuf[0]) != B_LITTLE32(0x474e5089u)) || (B_UNBUF32(&kfilebuf[4]) != B_LITTLE32(0x0a1a0a0du)))
         return -1; //"Invalid PNG file signature"
-    filptr = (uint8_t const *)&kfilebuf[8];
+    filptr = (uint8_t const *)&kfilebuf[8]; filend = (uint8_t const *)&kfilebuf[kfilength];
 
-    trnsrgb = 0; filter1st = -1; filterest = 0;
+    trnsrgb = 0; filter1st = -1; filterest = 0; pngeof = 0;
 
     while (1)
     {
+        //Each chunk (length, type, data, CRC) must be in the file
+        if (filend-filptr < 12) return -1;
         leng = B_BIG32(B_UNBUF32(&filptr[0])); i = B_UNBUF32(&filptr[4]);
+        if ((leng < 0) || (leng > min<intptr_t>(filend-filptr-12, INT32_MAX>>4))) return -1;
         filptr = &filptr[8];
 
         if (i == B_LITTLE32(0x52444849)) //IHDR (must be first)
         {
+            if (leng < 13) return -1;
             xsiz = B_BIG32(B_UNBUF32(&filptr[0])); if (xsiz <= 0) return -1;
             ysiz = B_BIG32(B_UNBUF32(&filptr[4])); if (ysiz <= 0) return -1;
-            bitdepth = filptr[8]; if (!((1<<bitdepth)&0x116)) return -1; //"Bit depth not supported"
-            kcoltype = filptr[9]; if (!((1<<kcoltype)&0x5d)) return -1; //"Color type not supported"
+            if ((filptr[8] > 8) || !((1<<filptr[8])&0x116)) return -1; //"Bit depth not supported"
+            if ((filptr[9] > 6) || !((1<<filptr[9])&0x5d)) return -1; //"Color type not supported"
+            bitdepth = filptr[8]; kcoltype = filptr[9];
+            if ((kcoltype != 0) && (kcoltype != 3) && (bitdepth != 8)) return -1; //RGB(A), grey+alpha: 8 bits
+            gotihdr = 1;
             if (filptr[10]) return -1; //"Only *flate is supported"
             if (filptr[11]) return -1; //"Filter not supported"
             if (filptr[12] >= 2) return -1; //"Unsupported interlace type"
@@ -753,7 +775,7 @@ static int32_t kpngrend(const char *kfilebuf, int32_t kfilength,
         }
         else if (i == B_LITTLE32(0x45544c50)) //PLTE (must be before IDAT)
         {
-            paleng = leng/3;
+            paleng = min(leng/3, 256);
             for (i=paleng-1; i>=0; i--) palcol[i] = B_LITTLE32((B_BIG32(B_UNBUF32(&filptr[i*3]))>>8)|0xff000000);
         }
         else if (i == B_LITTLE32(0x44474b62)) //bKGD (must be after PLTE and before IDAT)
@@ -761,9 +783,11 @@ static int32_t kpngrend(const char *kfilebuf, int32_t kfilength,
             switch (kcoltype)
             {
             case 0: case 4:
+                        if (leng < 2) break;
                         bakcol = (((int32_t)filptr[0]<<8)+(int32_t)filptr[1])*tabledivide32(255, ((1<<bitdepth)-1));
                 bakcol = bakcol*0x10101+0xff000000; break;
             case 2: case 6:
+                        if (leng < 6) break;
                         if (bitdepth == 8)
                             { bakcol = (((int32_t)filptr[1])<<16)+(((int32_t)filptr[3])<<8)+((int32_t)filptr[5])+0xff000000; }
                         else
@@ -773,6 +797,7 @@ static int32_t kpngrend(const char *kfilebuf, int32_t kfilength,
                         }
                 break;
             case 3:
+                    if (leng < 1) break;
                     bakcol = palcol[filptr[0]]; break;
             }
             bakr = ((bakcol>>16)&255);
@@ -785,12 +810,12 @@ static int32_t kpngrend(const char *kfilebuf, int32_t kfilength,
             switch (kcoltype)
             {
             case 0:
-                    if (bitdepth <= 8)
+                    if ((bitdepth <= 8) && (leng >= 2))
                         palcol[(int32_t)filptr[1]] &= B_LITTLE32(0xffffff);
                 //else {} // /c0 /d16 not yet supported
                 break;
             case 2:
-                    if (bitdepth == 8)
+                    if ((bitdepth == 8) && (leng >= 6))
                         { trnsrgb = B_LITTLE32((((int32_t)filptr[1])<<16)+(((int32_t)filptr[3])<<8)+((int32_t)filptr[5])+0xff000000); }
                 //else {} //WARNING: PNG docs say: MUST compare all 48 bits :(
                 break;
@@ -798,19 +823,18 @@ static int32_t kpngrend(const char *kfilebuf, int32_t kfilength,
                     for (i=min(leng,paleng)-1; i>=0; i--)
                         palcol[i] &= B_LITTLE32((((int32_t)filptr[i])<<24)|0xffffff);
                 break;
-            default:;
-                EDUKE32_UNREACHABLE_SECTION();
+            default: //Grey+alpha and RGBA have no tRNS chunk
+                break;
             }
         }
-        else if (i == B_LITTLE32(0x54414449)) { break; }  //IDAT
+        else if (i == B_LITTLE32(0x54414449)) { if (!gotihdr) return -1; break; }  //IDAT
 
         filptr = &filptr[leng+4]; //crc = B_BIG32(B_UNBUF32(&filptr[-4]));
     }
 
     //Initialize this for the getbits() function
     zipfilmode = 0;
-    filptr = &filptr[leng-4]; bitpos = -((leng-4)<<3); nfilptr = 0;
-    //if (leng < 4) will it crash?
+    filptr = &filptr[leng-4]; bitpos = (4-leng)*8; nfilptr = 0;
 
     kp_frameplace = dakpframeplace;
     kp_bytesperline = dakpbytesperline;
@@ -836,6 +860,7 @@ static int32_t kpngrend(const char *kfilebuf, int32_t kfilength,
     //  3     1,2,4,8     P
     //  4           8,16  IA
     //  6           8,16  RGBA
+    if (xsiz > (int32_t)sizeof(olinbuf)*8) return -1;
     xsizbpl = ((0x04021301>>(kcoltype<<2))&15)*xsiz;
     switch (bitdepth)
     {
@@ -893,12 +918,18 @@ static int32_t kpngrend(const char *kfilebuf, int32_t kfilength,
             while (j < k)
             {
                 i = hufgetsym(ibuf0,nbuf0);
-                if (i < 16) { clen[j++] = i; continue; }
+                if ((uint32_t)i < 16) { clen[j++] = i; continue; }
+                if (i < 0) return -1;
+                //A repeat must follow a length and stay inside the hlit+hdist lengths
                 if (i == 16)
-                    { for (i=getbits(2)+3; i; i--) { clen[j] = clen[j-1]; j++; } }
+                {
+                    i = getbits(2)+3; if ((j == 0) || (j+i > k)) return -1;
+                    for (; i; i--) { clen[j] = clen[j-1]; j++; }
+                }
                 else
                 {
                     if (i == 17) i = getbits(3)+3; else i = getbits(7)+11;
+                    if (j+i > k) return -1;
                     for (; i; i--) clen[j++] = 0;
                 }
             }
@@ -916,22 +947,24 @@ static int32_t kpngrend(const char *kfilebuf, int32_t kfilength,
         {
             if (slidew >= slider)
             {
+                if (pngeof) return -1; //The data ran out
                 putbuf(&slidebuf[(slider-16384)&32767],16384); slider += 16384;
                 if ((yplc >= kp_yres) && (intlac < 2)) goto kpngrend_goodret;
             }
 
             k = peekbits(LOGQHUFSIZ0);
             if (qhufbit0[k]) { i = qhufval0[k]; suckbits((int32_t)qhufbit0[k]); }
-            else i = hufgetsym(ibuf0,nbuf0);
+            else { i = hufgetsym(ibuf0,nbuf0); if (i < 0) return -1; }
             //else i = hufgetsym_skipb(ibuf0,nbuf0,LOGQHUFSIZ0,qhuf0v); //hufgetsym_skipb related code
 
             if (i < 256) { slidebuf[(slidew++)&32767] = (uint8_t)i; continue; }
             if (i == 256) break;
+            if (i > 285) return -1; //Lengths are 257-285
             i = getbits(hxbit[i+30-257][0]) + hxbit[i+30-257][1];
 
             k = peekbits(LOGQHUFSIZ1);
             if (qhufbit1[k]) { j = qhufval1[k]; suckbits((int32_t)qhufbit1[k]); }
-            else j = hufgetsym(ibuf1,nbuf1);
+            else { j = hufgetsym(ibuf1,nbuf1); if (j < 0) return -1; }
             //else j = hufgetsym_skipb(ibuf1,nbuf1,LOGQHUFSIZ1,qhuf1v); //hufgetsym_skipb related code
 
             j = getbits(hxbit[j][0]) + hxbit[j][1];
@@ -3009,12 +3042,18 @@ int32_t kzread(void *buffer, int32_t leng)
                 while (j < k)
                 {
                     i = hufgetsym(ibuf0,nbuf0);
-                    if (i < 16) { clen[j++] = i; continue; }
+                    if ((uint32_t)i < 16) { clen[j++] = i; continue; }
+                    if (i < 0) return -1;
+                    //A repeat must follow a length and stay inside the hlit+hdist lengths
                     if (i == 16)
-                        { for (i=getbits(2)+3; i; i--) { clen[j] = clen[j-1]; j++; } }
+                    {
+                        i = getbits(2)+3; if ((j == 0) || (j+i > k)) return -1;
+                        for (; i; i--) { clen[j] = clen[j-1]; j++; }
+                    }
                     else
                     {
                         if (i == 17) i = getbits(3)+3; else i = getbits(7)+11;
+                        if (j+i > k) return -1;
                         for (; i; i--) clen[j++] = 0;
                     }
                 }
@@ -3040,15 +3079,16 @@ int32_t kzread(void *buffer, int32_t leng)
 
                 k = peekbits(LOGQHUFSIZ0);
                 if (qhufbit0[k]) { i = qhufval0[k]; suckbits((int32_t)qhufbit0[k]); }
-                else i = hufgetsym(ibuf0,nbuf0);
+                else { i = hufgetsym(ibuf0,nbuf0); if (i < 0) return -1; }
 
                 if (i < 256) { slidebuf[(gslidew++)&32767] = (uint8_t)i; continue; }
                 if (i == 256) break;
+                if (i > 285) return -1; //Lengths are 257-285
                 i = getbits(hxbit[i+30-257][0]) + hxbit[i+30-257][1];
 
                 k = peekbits(LOGQHUFSIZ1);
                 if (qhufbit1[k]) { j = qhufval1[k]; suckbits((int32_t)qhufbit1[k]); }
-                else j = hufgetsym(ibuf1,nbuf1);
+                else { j = hufgetsym(ibuf1,nbuf1); if (j < 0) return -1; }
 
                 j = getbits(hxbit[j][0]) + hxbit[j][1];
                 for (; i; i--,gslidew++) slidebuf[gslidew&32767] = slidebuf[(gslidew-j)&32767];
