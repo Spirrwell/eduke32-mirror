@@ -11101,6 +11101,75 @@ static void check_sprite(int32_t i)
     }
 }
 
+// Wall checking: the engine follows these links without a check, from check_sprite() on. A link to another sector
+// that is out of range makes the wall white, as Mapster32's corruption check repairs it. A sector without walls or a
+// point2 outside its sector's loop can't be repaired: the map is refused. Left in, because the original levels have
+// them: nextwalls that don't point back (E2L4, E4L1, E4L2) and a nextsector that isn't its nextwall's sector (E2L6).
+static int32_t check_walls(void)
+{
+    for (int i = 0; i < numsectors; i++)
+    {
+        int const startwall = sector[i].wallptr;
+        int const endwall   = startwall + sector[i].wallnum;
+
+        // inside() reads a sector's walls in a do-while loop
+        if (startwall >= endwall)
+        {
+            LOG_F(ERROR, "Error in map file: sector #%d has no walls.", i);
+            return -1;
+        }
+
+        for (int j = startwall; j < endwall; j++)
+            if (wall[j].point2 < startwall || wall[j].point2 >= endwall)
+            {
+                LOG_F(ERROR, "Error in map file: wall #%d's point2 (%d) is not a wall of its sector #%d.", j,
+                      TrackerCast(wall[j].point2), i);
+                return -1;
+            }
+    }
+
+    for (int j = 0; j < numwalls; j++)
+    {
+        auto &wal = wall[j];
+
+        // walls no sector owns are still reached through nextwall
+        if ((unsigned)wal.point2 >= (unsigned)numwalls)
+        {
+            LOG_F(ERROR, "Error in map file: wall #%d's point2 (%d) is out of range.", j, TrackerCast(wal.point2));
+            return -1;
+        }
+
+        if ((wal.nextwall < 0) != (wal.nextsector < 0) ||
+            (wal.nextwall >= 0 && ((unsigned)wal.nextwall >= (unsigned)numwalls || (unsigned)wal.nextsector >= (unsigned)numsectors)))
+        {
+            LOG_F(ERROR, "Error in map file: wall #%d with illegal nextwall (%d) or nextsector (%d) made white.", j,
+                  TrackerCast(wal.nextwall), TrackerCast(wal.nextsector));
+            wal.nextwall = wal.nextsector = -1;
+        }
+    }
+
+    return 0;
+}
+
+#ifdef YAX_ENABLE
+// yax_vnextsec() reads the wall a TROR link names. Run after yax_update(), which reads the links.
+static void check_tror_walls(void)
+{
+    for (int j = 0; j < numwalls; j++)
+        for (int cf = 0; cf < 2; cf++)
+        {
+            int const ynw = yax_getnextwall(j, cf);
+
+            if (ynw != -1 && (unsigned)ynw >= (unsigned)numwalls)
+            {
+                LOG_F(ERROR, "Error in map file: wall #%d with illegal TROR %s wall (%d) cleared.", j,
+                      cf == YAX_CEILING ? "ceiling" : "floor", ynw);
+                yax_setnextwall(j, cf, -1);
+            }
+        }
+}
+#endif
+
 #ifdef NEW_MAP_FORMAT
 // Returns the number of sprites, or <0 on error.
 int32_t (*loadboard_maptext)(buildvfs_kfd fil, vec3_t *dapos, int16_t *daang, int16_t *dacursectnum);
@@ -11114,7 +11183,7 @@ int32_t (*loadboard_maptext)(buildvfs_kfd fil, vec3_t *dapos, int16_t *daang, in
 // returns: on success, number of removed sprites
 //          -1: file not found
 //          -2: invalid version
-//          -3: invalid number of sectors, walls or sprites
+//          -3: invalid number of sectors, walls or sprites, or a sector or wall check_walls() refuses
 //       <= -4: map-text error
 int32_t engineLoadBoard(const char *filename, char flags, vec3_t *dapos, int16_t *daang, int16_t *dacursectnum)
 {
@@ -11291,6 +11360,13 @@ skip_reading_mapbin:
     kclose(fil);
     // Done reading file.
 
+    if (check_walls())
+    {
+        numsectors = 0;
+        numwalls   = 0;
+        return -3;
+    }
+
     if (!have_maptext())
     {
         for (i=numsprites-1; i>=0; i--)
@@ -11324,6 +11400,8 @@ skip_reading_mapbin:
     g_loadedMapVersion = mapversion;
 #ifdef YAX_ENABLE
     yax_update(mapversion<9);
+    if (mapversion == 9)
+        check_tror_walls();
     if (editstatus)
         yax_updategrays(dapos->z);
 #endif
