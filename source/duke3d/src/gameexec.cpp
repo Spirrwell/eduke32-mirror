@@ -4265,6 +4265,7 @@ breakfor:
                     {
                         case CON_GETPNAME:
                             VM_ABORT_IF(bad_quote(q), "invalid quote %d", q);
+                            VM_ABORT_IF((unsigned)j >= MAXPLAYERS, "invalid player %d", j);
                             if (g_player[j].user_name[0])
                                 Bstrcpy(apStrings[q], g_player[j].user_name);
                             else
@@ -4326,24 +4327,29 @@ breakfor:
                             }
                             break;
                         case CON_QSTRCAT:
-                            if (EDUKE32_PREDICT_FALSE((apStrings[q] == NULL) | (apStrings[j] == NULL)))
+                            if (EDUKE32_PREDICT_FALSE(bad_quote(q) | bad_quote(j)))
                                 goto nullquote;
                             Bstrncat(apStrings[q], apStrings[j], (MAXQUOTELEN - 1) - Bstrlen(apStrings[q]));
                             break;
                         case CON_QSTRNCAT:
-                            if (EDUKE32_PREDICT_FALSE((apStrings[q] == NULL) | (apStrings[j] == NULL)))
+                            if (EDUKE32_PREDICT_FALSE(bad_quote(q) | bad_quote(j)))
                                 goto nullquote;
-                            Bstrncat(apStrings[q], apStrings[j], Gv_GetVar(*insptr++));
+                            {
+                                // strncat() appends up to the count and then a terminator; a negative count is no limit
+                                int const count = Gv_GetVar(*insptr++);
+                                int const room  = (MAXQUOTELEN - 1) - (int)Bstrlen(apStrings[q]);
+                                Bstrncat(apStrings[q], apStrings[j], max(0, min(count, room)));
+                            }
                             break;
                         case CON_QSTRCPY:
-                            if (EDUKE32_PREDICT_FALSE((apStrings[q] == NULL) | (apStrings[j] == NULL)))
+                            if (EDUKE32_PREDICT_FALSE(bad_quote(q) | bad_quote(j)))
                                 goto nullquote;
                             if (q != j)
                                 Bstrcpy(apStrings[q], apStrings[j]);
                             break;
                         default:
                         nullquote:
-                            CON_ERRPRINTF("invalid quote %d", apStrings[q] ? j : q);
+                            CON_ERRPRINTF("invalid quote %d", bad_quote(q) ? q : j);
                             abort_after_error();
                     }
                     dispatch();
