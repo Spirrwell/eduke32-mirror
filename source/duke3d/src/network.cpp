@@ -4655,8 +4655,9 @@ void Net_SpawnPlayer(int32_t player)
     packbuf[byteOffset++] = player;
 
     Bmemcpy(&packbuf[byteOffset], &g_player[player].ps->pos, sizeof(vec3_t));
+    byteOffset += sizeof(vec3_t);
     Bmemcpy(&packbuf[byteOffset], &g_player[player].ps->opos, sizeof(vec3_t));
-    byteOffset += sizeof(vec3_t) * 2;
+    byteOffset += sizeof(vec3_t);
 
     packbuf[byteOffset++] = 0;
 
