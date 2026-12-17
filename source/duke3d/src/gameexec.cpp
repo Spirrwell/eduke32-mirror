@@ -2925,6 +2925,9 @@ GAMEEXEC_STATIC void VM_Execute(int vm_execution_depth /*= false*/)
             vInstruction(CON_JUMP):  // this is used for event chaining
                 insptr++;
                 tw = Gv_GetVar(*insptr++);
+                // the compiler's jumps land on an instruction; a script's own "jump <var>" can name any offset
+                VM_ABORT_IF((unsigned)tw >= (unsigned)g_scriptSize || VM_DECODE_INST(apScript[tw]) >= CON_OPCODE_END,
+                            "invalid jump offset %d", tw);
                 insptr = (intptr_t *)(tw + apScript);
                 dispatch();
 
