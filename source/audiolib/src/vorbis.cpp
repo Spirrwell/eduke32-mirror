@@ -212,6 +212,7 @@ static playbackstatus MV_GetNextVorbisBlock(VoiceNode *voice)
 {
     int bitstream;
     int bytesread = 0;
+    bool soughtWithoutData = false;  // back at the loop's start, and nothing read since
     auto vd = (vorbis_data *)voice->rawdataptr;
 
     if (!vd)
@@ -232,6 +233,7 @@ static playbackstatus MV_GetNextVorbisBlock(VoiceNode *voice)
         {
             ogg_int64_t currentPosition;
             bytesread += bytes;
+            soughtWithoutData = false;
             if ((ogg_int64_t)(intptr_t)voice->Loop.End > 0 &&
                 (currentPosition = ov_pcm_tell(&vd->vf)) >= (ogg_int64_t)(intptr_t)voice->Loop.End)
             {
@@ -244,6 +246,11 @@ static playbackstatus MV_GetNextVorbisBlock(VoiceNode *voice)
                 {
                     LOG_F(ERROR, "MV_GetNextVorbisBlock: error %d in ov_pcm_seek (LOOP_START %" PRIi64 ", LOOP_END %" PRIi64 ")",
                               err, (ogg_int64_t)(intptr_t)voice->Loop.Start, (ogg_int64_t)(intptr_t)voice->Loop.End);
+
+                    // the stream is still past the loop's end, where every read would be taken back again: play on
+                    // to its end without the loop
+                    voice->Loop.End  = nullptr;
+                    voice->Loop.Size = 0;
                 }
             }
             continue;
@@ -252,14 +259,32 @@ static playbackstatus MV_GetNextVorbisBlock(VoiceNode *voice)
             continue;
         else if (bytes == 0)
         {
-            if (voice->Loop.Size > 0)
+            if (voice->Loop.Size > 0 && soughtWithoutData)
             {
+                // a whole pass from the loop's start gave no samples (a stream of holes or garbage): looping would
+                // seek and read nothing for ever
+                LOG_F(ERROR, "MV_GetNextVorbisBlock: no samples between LOOP_START %" PRIi64 " and the end",
+                          (ogg_int64_t)(intptr_t)voice->Loop.Start);
+                voice->Loop.End  = nullptr;
+                voice->Loop.Size = 0;
+                break;
+            }
+            else if (voice->Loop.Size > 0)
+            {
+                soughtWithoutData = true;
+
                 int const err = ov_pcm_seek(&vd->vf, (ogg_int64_t)(intptr_t)voice->Loop.Start);
 
                 if (err != 0)
                 {
                     LOG_F(ERROR, "MV_GetNextVorbisBlock: error %d in ov_pcm_seek (LOOP_START %" PRIi64 ")",
                               err, (ogg_int64_t)(intptr_t)voice->Loop.Start);
+
+                    // a stream that can't go back to the loop's start (a file cut short) ends here: reading on gives
+                    // 0 bytes again, and seeking again fails again, for ever, in the mixer with the device locked
+                    voice->Loop.End  = nullptr;
+                    voice->Loop.Size = 0;
+                    break;
                 }
                 else
                     continue;

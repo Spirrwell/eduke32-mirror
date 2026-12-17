@@ -133,7 +133,7 @@ static bool MV_Mix(VoiceNode * const voice, int const buffer)
 
     int            length = MV_MIXBUFFERSIZE;
     uint32_t       bufsiz = voice->FixedPointBufferSize;
-    uint32_t const rate   = voice->RateScale;
+    uint32_t       rate   = voice->RateScale;
 
     MV_MixDestination = MV_MixBuffer[buffer];
 
@@ -174,9 +174,19 @@ static bool MV_Mix(VoiceNode * const voice, int const buffer)
                 return false;
             }
 
+            // The next block has a rate of its own (each VOC sound block has one): count what fits of it at the rate
+            // mix() steps through it, or a faster block is read past its end and the mix buffer written past
+            rate = voice->RateScale;
+
+            if (rate == 0)
+            {
+                MV_GlobalVolume = gv;
+                return false;
+            }
+
             // Get the position of the last sample in the buffer
             if (length > (voice->channels - 1))
-                bufsiz = voice->RateScale * (length - voice->channels);
+                bufsiz = rate * (length - voice->channels);
         }
     } while (length > 0);
 
