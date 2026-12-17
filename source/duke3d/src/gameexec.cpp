@@ -5995,19 +5995,20 @@ breakfor:
 
             vInstruction(CON_FINDPLAYER):
             {
-                int32_t tw;
+                // not "tw": dispatch() decodes the next instruction into VM_Execute()'s tw, which the handlers read
+                int32_t dist;
                 insptr++;
-                aGameVars[g_returnVarID].global = A_FindPlayer(vm.pSprite, &tw);
-                Gv_SetVar(*insptr++, tw);
+                aGameVars[g_returnVarID].global = A_FindPlayer(vm.pSprite, &dist);
+                Gv_SetVar(*insptr++, dist);
                 dispatch();
             }
 
             vInstruction(CON_FINDOTHERPLAYER):
             {
-                int32_t tw;
+                int32_t dist;
                 insptr++;
-                aGameVars[g_returnVarID].global = P_FindOtherPlayer(vm.playerNum, &tw);
-                Gv_SetVar(*insptr++, tw);
+                aGameVars[g_returnVarID].global = P_FindOtherPlayer(vm.playerNum, &dist);
+                Gv_SetVar(*insptr++, dist);
                 dispatch();
             }
 
