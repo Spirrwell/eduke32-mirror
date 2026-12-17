@@ -285,6 +285,13 @@ int32_t md_setmisc(int32_t modelid, float scale, int32_t shadeoff, float zadd, f
     return 0;
 }
 
+// A frame's name fills its 16 bytes without a terminator when it is 16 characters long (MD3 files; MD2 frames are
+// copied the same way), so it is compared within them
+static bool md_framenameis(char const (&framenam)[16], char const *nam)
+{
+    return !Bstrncmp(framenam, nam, sizeof(framenam)) && (memchr(framenam, 0, sizeof(framenam)) || !nam[sizeof(framenam)]);
+}
+
 static int32_t framename2index(mdmodel_t *vm, const char *nam)
 {
     int32_t i = 0;
@@ -306,7 +313,7 @@ static int32_t framename2index(mdmodel_t *vm, const char *nam)
     {
         md3model_t *m = (md3model_t *)vm;
         for (i=0; i<m->numframes; i++)
-            if (!Bstrcmp(m->head.frames[i].nam,nam)) break;
+            if (md_framenameis(m->head.frames[i].nam, nam)) break;
     }
     break;
     }
@@ -1042,6 +1049,14 @@ static void md2free(md2model_t *m)
     Xfree(m);
 }
 
+// MD3's fixed point ([10:6]); a position outside its range (a corrupt scale or offset) is clamped, as the cast alone
+// would be undefined
+static int16_t md2_tofixed(float const v)
+{
+    float const f = v * 64.f;
+    return f >= 32767.f ? 32767 : f <= -32768.f ? -32768 : f == f ? (int16_t)f : 0;
+}
+
 static md2model_t *md2load(buildvfs_kfd fil, const char *filnam)
 {
     md2model_t *m;
@@ -1072,6 +1087,21 @@ static md2model_t *md2load(buildvfs_kfd fil, const char *filnam)
 #endif
 
     if ((head.id != IDP2_MAGIC) || (head.vers != 8)) { Xfree(m); return 0; } //"IDP2"
+
+    // The counts and sizes come from the file and size the arrays below and the MD3 conversion's, in int arithmetic:
+    // refuse negative counts, a model without frames, frames too small for their vertices, and products that don't fit an int
+    if (head.numframes <= 0 || head.numverts < 0 || head.numtris < 0 || head.numuv < 0 || head.numskins < 0
+        || head.numglcmds < 0 || head.numglcmds > INT32_MAX / (int32_t)sizeof(int32_t)
+        || head.framebytes < (int64_t)offsetof(md2frame_t, verts) + head.numverts * (int64_t)sizeof(md2vert_t)
+        || (int64_t)head.numframes * head.framebytes > INT32_MAX
+        || head.numtris * (int64_t)sizeof(md2tri_t) > INT32_MAX || head.numuv * (int64_t)sizeof(md2uv_t) > INT32_MAX
+        || (int64_t)head.numtris * 3 * head.numframes * (int64_t)sizeof(md3xyzn_t) > INT32_MAX
+        || head.numskins * (int64_t)64 > INT32_MAX)
+    {
+        LOG_F(ERROR, "%s: corrupt MD2 model (counts or sizes out of range)", filnam);
+        Xfree(m);
+        return nullptr;
+    }
 
     ournumskins = head.numskins ? head.numskins : 1;
     ournumglcmds = head.numglcmds ? head.numglcmds : 1;
@@ -1134,6 +1164,15 @@ static md2model_t *md2load(buildvfs_kfd fil, const char *filnam)
     }
 #endif
 
+    for (i = 0; i < head.numtris; i++)
+        for (j = 0; j < 3; j++)
+            if (m->tris[i].v[j] >= m->numverts || m->tris[i].u[j] >= head.numuv)
+            {
+                LOG_F(ERROR, "%s: corrupt MD2 model (triangle %d indexes a vertex or texture coordinate it lacks)", filnam, i);
+                md2free(m);
+                return nullptr;
+            }
+
     Bstrcpy(st,filnam);
     for (i=strlen(st)-1; i>0; i--)
         if ((st[i] == '/') || (st[i] == '\\')) { i++; break; }
@@ -1147,6 +1186,7 @@ static md2model_t *md2load(buildvfs_kfd fil, const char *filnam)
     {
         klseek(fil,head.ofsskins,SEEK_SET);
         if (kread_and_test(fil,m->skinfn,64*m->numskins)) { md2free(m); return nullptr; }
+        m->skinfn[63] = 0;  // the name of the only skin used below
     }
 
     m->texid = (GLuint *)Xcalloc(ournumskins, sizeof(GLuint) * HICTINT_MEMORY_COMBINATIONS);
@@ -1181,7 +1221,8 @@ static md2model_t *md2load(buildvfs_kfd fil, const char *filnam)
     while (i < m->numframes)
     {
         f = (md2frame_t *)&m->frames[i*m->framebytes];
-        Bstrcpy(m3->head.frames[i].nam, f->name);
+        // The name fills its 16 bytes without a terminator when it is 16 characters long, as in MD3 files
+        Bstrncpy(m3->head.frames[i].nam, f->name, sizeof(m3->head.frames[i].nam));
         //OSD_Printf("Copied frame %s.\n", m3->head.frames[i].nam);
         m3->muladdframes[i*2] = f->mul;
         m3->muladdframes[i*2+1] = f->add;
@@ -1238,9 +1279,9 @@ static md2model_t *md2load(buildvfs_kfd fil, const char *filnam)
             while (k < m->numframes)
             {
                 f = (md2frame_t *)&m->frames[k*m->framebytes];
-                s->xyzn[(k*s->numverts) + (i*3) + j].x = (int16_t) (((f->verts[m->tris[i].v[j]].v[0] * f->mul.x) + f->add.x) * 64.f);
-                s->xyzn[(k*s->numverts) + (i*3) + j].y = (int16_t) (((f->verts[m->tris[i].v[j]].v[1] * f->mul.y) + f->add.y) * 64.f);
-                s->xyzn[(k*s->numverts) + (i*3) + j].z = (int16_t) (((f->verts[m->tris[i].v[j]].v[2] * f->mul.z) + f->add.z) * 64.f);
+                s->xyzn[(k*s->numverts) + (i*3) + j].x = md2_tofixed((f->verts[m->tris[i].v[j]].v[0] * f->mul.x) + f->add.x);
+                s->xyzn[(k*s->numverts) + (i*3) + j].y = md2_tofixed((f->verts[m->tris[i].v[j]].v[1] * f->mul.y) + f->add.y);
+                s->xyzn[(k*s->numverts) + (i*3) + j].z = md2_tofixed((f->verts[m->tris[i].v[j]].v[2] * f->mul.z) + f->add.z);
 
                 k++;
             }
