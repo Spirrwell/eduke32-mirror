@@ -5703,7 +5703,6 @@ repeatcase:
 
             C_GetNextValue(LABEL_DEFINE);
             g_scriptPtr--;
-            g_gametypeFlags[j] = *g_scriptPtr;
 
             C_SkipComments();
 
@@ -5714,6 +5713,7 @@ repeatcase:
                 scriptSkipLine();
                 continue;
             }
+            g_gametypeFlags[j] = *g_scriptPtr;
             g_gametypeCnt = j+1;
 
             i = 0;
