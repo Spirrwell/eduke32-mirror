@@ -1899,13 +1899,14 @@ static void         polymer_displayrooms(const int16_t dacursectnum)
                 {
                     int pic = wall[sec->wallptr + i].overpicnum;
 
-                    if (tilesiz[pic].x > 0 && tilesiz[pic].y > 0)
+                    if (tilesiz[pic].x > 0 && tilesiz[pic].y > 0 && localmaskwallcnt < MAXWALLSB)
                         localmaskwall[localmaskwallcnt++] = sec->wallptr + i;
                 }
 
                 if (!depth && (overridematerial & (1 << PR_BIT_MIRROR_MAP)) &&
                      wall[sec->wallptr + i].overpicnum == 560 &&
-                     wall[sec->wallptr + i].cstat & 32)
+                     wall[sec->wallptr + i].cstat & 32 &&
+                     mirrorcount < (int)ARRAY_SIZE(mirrorlist))
                 {
                     mirrorlist[mirrorcount].plane = &prwalls[sec->wallptr + i]->mask;
                     mirrorlist[mirrorcount].sectnum = sectorqueue[front];
