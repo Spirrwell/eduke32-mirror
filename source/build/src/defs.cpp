@@ -1084,6 +1084,13 @@ static int32_t defsparser(scriptfile *script)
                         break;
                     }
 
+                    // a palette nobody defined has no table to translate the pixels through
+                    if (EDUKE32_PREDICT_FALSE(palookup[temppal] == NULL))
+                    {
+                        LOG_F(ERROR, "copytile: palette %d has no lookup table", temppal);
+                        break;
+                    }
+
                     Defs_ApplyPaletteToTileBuffer(tsiz, temppal);
                     break;
                 }
