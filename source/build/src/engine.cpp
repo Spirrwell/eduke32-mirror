@@ -2503,7 +2503,8 @@ int32_t animateoffs(int const tilenum)
         case PICANM_ANIMTYPE_BACK: offs = -(i % (animnum + 1)); break;
     }
 
-    return offs;
+    // the last tile is as far forward as an animation goes: CON's settiledata gives any tile up to 255 frames
+    return min(offs, (MAXTILES - 1) - tilenum);
 }
 
 

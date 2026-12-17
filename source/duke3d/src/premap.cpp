@@ -57,7 +57,7 @@ static void tloadtile(int tilenume, int type)
     else
     {
         firstTile = tilenume;
-        lastTile  = tilenume + picanm[tilenume].num;
+        lastTile  = min(tilenume + picanm[tilenume].num, MAXTILES - 1);
     }
 
     for (; firstTile <= lastTile; firstTile++)
