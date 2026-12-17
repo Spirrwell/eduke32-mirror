@@ -1253,6 +1253,14 @@ static inline int32_t C_GetLabelNameOffset(hashtable_t const * const table, cons
     return hash_findcase(table, psz);
 }
 
+// The VM looks a sprite member up by its id, ActorLabels[lId]. An alias (movflags, detail) is listed after the members
+// with the id of the member it names, so it is compiled as that member: from its own entry it would get the function
+// path, which handles only the members without an offset.
+static inline int32_t C_ActorLabel(int32_t const labelNum)
+{
+    return labelNum == -1 ? -1 : ActorLabels[labelNum].lId;
+}
+
 static void C_GetNextLabelName(void)
 {
     int32_t i = 0;
@@ -1615,7 +1623,7 @@ static void C_GetNextVarType(int32_t type)
 
             switch (id - g_structVarIDs)
             {
-                case STRUCT_SPRITE:         labelNum = C_GetLabelNameOffset(&h_actor,      Bstrtolower(LAST_LABEL)); break;
+                case STRUCT_SPRITE:         labelNum = C_ActorLabel(C_GetLabelNameOffset(&h_actor, Bstrtolower(LAST_LABEL))); break;
                 case STRUCT_SECTOR:         labelNum = C_GetLabelNameOffset(&h_sector,     Bstrtolower(LAST_LABEL)); break;
                 case STRUCT_WALL:           labelNum = C_GetLabelNameOffset(&h_wall,       Bstrtolower(LAST_LABEL)); break;
                 case STRUCT_PLAYER:         labelNum = C_GetLabelNameOffset(&h_player,     Bstrtolower(LAST_LABEL)); break;
@@ -3737,7 +3745,7 @@ DO_DEFSTATE:
         case CON_SETACTOR:
             {
                 intptr_t * const ins = &g_scriptPtr[-1];
-                int const labelNum = C_GetStructureIndexes(1, &h_actor);
+                int const labelNum = C_ActorLabel(C_GetStructureIndexes(1, &h_actor));
 
                 if (labelNum == -1)
                     continue;
@@ -3768,7 +3776,7 @@ DO_DEFSTATE:
         case CON_GETACTOR:
             {
                 intptr_t * const ins = &g_scriptPtr[-1];
-                int const labelNum = C_GetStructureIndexes(1, &h_actor);
+                int const labelNum = C_ActorLabel(C_GetStructureIndexes(1, &h_actor));
 
                 if (labelNum == -1)
                     continue;
@@ -5703,7 +5711,6 @@ repeatcase:
 
             C_GetNextValue(LABEL_DEFINE);
             g_scriptPtr--;
-            g_gametypeFlags[j] = *g_scriptPtr;
 
             C_SkipComments();
 
@@ -5714,6 +5721,7 @@ repeatcase:
                 scriptSkipLine();
                 continue;
             }
+            g_gametypeFlags[j] = *g_scriptPtr;
             g_gametypeCnt = j+1;
 
             i = 0;

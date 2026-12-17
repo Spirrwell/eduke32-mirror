@@ -1181,6 +1181,14 @@ size_t __fastcall Gv_GetArrayCountForAllocSize(int const arrayIdx, size_t const 
         goto badindex;                                                  \
     }
 
+// the second index of a struct member that has one (sprite[].htg_t, player[].ammo_amount)
+#define CHECK_PARM2(label)                                                                                   \
+    if (EDUKE32_PREDICT_FALSE((label).flags & LABEL_HASPARM2 && (unsigned)arrayIndexVar >= (unsigned)(label).maxParm2)) \
+    {                                                                                                        \
+        returnValue = arrayIndexVar;                                                                         \
+        goto badindex;                                                                                       \
+    }
+
 static int __fastcall Gv_GetArrayOrStruct(int const gameVar, int const spriteNum, int const playerNum)
 {
     int const gv = gameVar & (MAXGAMEVARS-1);
@@ -1235,6 +1243,7 @@ static int __fastcall Gv_GetArrayOrStruct(int const gameVar, int const spriteNum
             case STRUCT_SPRITE:
                 CHECK_INDEX(MAXSPRITES);
                 arrayIndexVar = (ActorLabels[labelNum].flags & LABEL_HASPARM2) ? Gv_GetVar(*insptr++, spriteNum, playerNum) : 0;
+                CHECK_PARM2(ActorLabels[labelNum]);
                 returnValue = VM_GetSprite(arrayIndex, labelNum, arrayIndexVar);
                 break;
 
@@ -1245,6 +1254,12 @@ static int __fastcall Gv_GetArrayOrStruct(int const gameVar, int const spriteNum
 
             case STRUCT_TSPR:
                 CHECK_INDEX(MAXSPRITES);
+                // a sprite has a tsprite only while EVENT_ANIMATESPRITES runs for it
+                if (EDUKE32_PREDICT_FALSE(spriteext[arrayIndex].tspr == NULL))
+                {
+                    returnValue = arrayIndex;
+                    goto badindex;
+                }
                 returnValue = VM_GetStruct(TsprLabels[labelNum].flags, (intptr_t *)((intptr_t)(spriteext[arrayIndex].tspr) + TsprLabels[labelNum].offset));
                 break;
 
@@ -1253,6 +1268,7 @@ static int __fastcall Gv_GetArrayOrStruct(int const gameVar, int const spriteNum
                     arrayIndex = vm.playerNum;
                 CHECK_INDEX(MAXPLAYERS);
                 arrayIndexVar = (PlayerLabels[labelNum].flags & LABEL_HASPARM2) ? Gv_GetVar(*insptr++, spriteNum, playerNum) : 0;
+                CHECK_PARM2(PlayerLabels[labelNum]);
                 returnValue = VM_GetPlayer(arrayIndex, labelNum, arrayIndexVar);
                 break;
 
