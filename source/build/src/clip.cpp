@@ -1100,8 +1100,16 @@ static int clipupdatesector(vec2_t const pos, int16_t * const sectnum, int walld
         yax_getbunches(*sectnum, &cb, &fb);
         if (cb >= 0 || fb >= 0)
         {
-            updatesector(pos.x, pos.y, sectnum);
-            return 0;
+            // updatesector() gives -1 for a point in no sector: keep the old sector then, as without TROR, or the
+            // next call reads sector[-1]
+            int16_t newsect = *sectnum;
+            updatesector(pos.x, pos.y, &newsect);
+
+            if (newsect >= 0)
+            {
+                *sectnum = newsect;
+                return 0;
+            }
         }
     }
 #endif
@@ -2007,6 +2015,7 @@ void getzrange(const vec3_t *pos, int16_t sectnum,
     const int16_t origsectnum = sectnum;
     // YAX round, -1:center, 0:ceiling, 1:floor
     int32_t mcf=-1;
+    int32_t yaxsteps = 0;  // layers in this round, see yax_maxsteps()
 #endif
 
     uspriteptr_t curspr=NULL;  // non-NULL when handling sprite with sector-like clipping
@@ -2447,6 +2456,7 @@ restart_grand:
 
         if (mcfchange)
         {
+            yaxsteps = 0;
             layerclipsectnum = origclipsectnum;
             std::copy(origclipsectorlist, origclipsectorlist + origclipsectnum, layerclipsectorlist);
             sectnum = origsectnum;
@@ -2490,7 +2500,7 @@ restart_grand:
                 }
         }
 
-        if (clipsectnum > 0)
+        if (clipsectnum > 0 && yaxsteps++ < yax_maxsteps())
         {
             // sector-like sprite re-init:
             curidx = -1;

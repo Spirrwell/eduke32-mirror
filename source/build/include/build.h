@@ -792,6 +792,11 @@ EXTERN int32_t numyaxbunches;
 //       <do stuff with sector i...>
 
 EXTERN int16_t headsectbunch[2][YAX_MAXBUNCHES], nextsectbunch[2][MAXSECTORS];
+
+// The most steps a walk through TROR links at one point, up or down, takes in a sound map: each crosses another
+// bunch. A map can link a chain of sectors back to one it holds (a sector's ceiling and floor in the same bunch):
+// walks that stop only at a sector without a link stop after this many steps instead of going on for ever.
+static FORCE_INLINE int32_t yax_maxsteps(void) { return numyaxbunches; }
 #endif
 
 EXTERN int32_t Numsprites;

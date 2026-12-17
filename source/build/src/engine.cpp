@@ -11101,6 +11101,75 @@ static void check_sprite(int32_t i)
     }
 }
 
+// Wall checking: the engine follows these links without a check, from check_sprite() on. A link to another sector
+// that is out of range makes the wall white, as Mapster32's corruption check repairs it. A sector without walls or a
+// point2 outside its sector's loop can't be repaired: the map is refused. Left in, because the original levels have
+// them: nextwalls that don't point back (E2L4, E4L1, E4L2) and a nextsector that isn't its nextwall's sector (E2L6).
+static int32_t check_walls(void)
+{
+    for (int i = 0; i < numsectors; i++)
+    {
+        int const startwall = sector[i].wallptr;
+        int const endwall   = startwall + sector[i].wallnum;
+
+        // inside() reads a sector's walls in a do-while loop
+        if (startwall >= endwall)
+        {
+            LOG_F(ERROR, "Error in map file: sector #%d has no walls.", i);
+            return -1;
+        }
+
+        for (int j = startwall; j < endwall; j++)
+            if (wall[j].point2 < startwall || wall[j].point2 >= endwall)
+            {
+                LOG_F(ERROR, "Error in map file: wall #%d's point2 (%d) is not a wall of its sector #%d.", j,
+                      TrackerCast(wall[j].point2), i);
+                return -1;
+            }
+    }
+
+    for (int j = 0; j < numwalls; j++)
+    {
+        auto &wal = wall[j];
+
+        // walls no sector owns are still reached through nextwall
+        if ((unsigned)wal.point2 >= (unsigned)numwalls)
+        {
+            LOG_F(ERROR, "Error in map file: wall #%d's point2 (%d) is out of range.", j, TrackerCast(wal.point2));
+            return -1;
+        }
+
+        if ((wal.nextwall < 0) != (wal.nextsector < 0) ||
+            (wal.nextwall >= 0 && ((unsigned)wal.nextwall >= (unsigned)numwalls || (unsigned)wal.nextsector >= (unsigned)numsectors)))
+        {
+            LOG_F(ERROR, "Error in map file: wall #%d with illegal nextwall (%d) or nextsector (%d) made white.", j,
+                  TrackerCast(wal.nextwall), TrackerCast(wal.nextsector));
+            wal.nextwall = wal.nextsector = -1;
+        }
+    }
+
+    return 0;
+}
+
+#ifdef YAX_ENABLE
+// yax_vnextsec() reads the wall a TROR link names. Run after yax_update(), which reads the links.
+static void check_tror_walls(void)
+{
+    for (int j = 0; j < numwalls; j++)
+        for (int cf = 0; cf < 2; cf++)
+        {
+            int const ynw = yax_getnextwall(j, cf);
+
+            if (ynw != -1 && (unsigned)ynw >= (unsigned)numwalls)
+            {
+                LOG_F(ERROR, "Error in map file: wall #%d with illegal TROR %s wall (%d) cleared.", j,
+                      cf == YAX_CEILING ? "ceiling" : "floor", ynw);
+                yax_setnextwall(j, cf, -1);
+            }
+        }
+}
+#endif
+
 #ifdef NEW_MAP_FORMAT
 // Returns the number of sprites, or <0 on error.
 int32_t (*loadboard_maptext)(buildvfs_kfd fil, vec3_t *dapos, int16_t *daang, int16_t *dacursectnum);
@@ -11114,7 +11183,7 @@ int32_t (*loadboard_maptext)(buildvfs_kfd fil, vec3_t *dapos, int16_t *daang, in
 // returns: on success, number of removed sprites
 //          -1: file not found
 //          -2: invalid version
-//          -3: invalid number of sectors, walls or sprites
+//          -3: invalid number of sectors, walls or sprites, or a sector or wall check_walls() refuses
 //       <= -4: map-text error
 int32_t engineLoadBoard(const char *filename, char flags, vec3_t *dapos, int16_t *daang, int16_t *dacursectnum)
 {
@@ -11291,6 +11360,13 @@ skip_reading_mapbin:
     kclose(fil);
     // Done reading file.
 
+    if (check_walls())
+    {
+        numsectors = 0;
+        numwalls   = 0;
+        return -3;
+    }
+
     if (!have_maptext())
     {
         for (i=numsprites-1; i>=0; i--)
@@ -11324,6 +11400,8 @@ skip_reading_mapbin:
     g_loadedMapVersion = mapversion;
 #ifdef YAX_ENABLE
     yax_update(mapversion<9);
+    if (mapversion == 9)
+        check_tror_walls();
     if (editstatus)
         yax_updategrays(dapos->z);
 #endif
@@ -12736,18 +12814,20 @@ static int16_t yax_cansee_fixsector(int32_t x, int32_t y, int32_t z, int16_t sta
     if (cb || fb)
     {
         int16_t curSect = startSect;
+        int yaxsteps = 0;  // see yax_maxsteps()
         while(z < getcorrectceilzofslope(curSect, x, y))
         {
             int16_t prevSect = curSect;
             curSect = yax_getneighborsect(x, y, curSect, YAX_CEILING);
-            if (curSect < 0) return prevSect;
+            if (curSect < 0 || yaxsteps++ == yax_maxsteps()) return prevSect;
         }
 
+        yaxsteps = 0;
         while(z > getcorrectflorzofslope(curSect, x, y))
         {
             int16_t prevSect = curSect;
             curSect = yax_getneighborsect(x, y, curSect, YAX_FLOOR);
-            if (curSect < 0) return prevSect;
+            if (curSect < 0 || yaxsteps++ == yax_maxsteps()) return prevSect;
         }
 
         return curSect;
@@ -13462,6 +13542,7 @@ void updatesectorz_compat(int32_t const x, int32_t const y, int32_t const z, int
 
 #ifdef YAX_ENABLE
         int mcf = -1;
+        int yaxsteps = 0;  // see yax_maxsteps()
     restart:
 #endif
         // this block used to be outside the "if" and caused crashes in Polymost Mapster32
@@ -13472,7 +13553,7 @@ void updatesectorz_compat(int32_t const x, int32_t const y, int32_t const z, int
         if ((mcf == -1 || mcf == YAX_CEILING) && z < cz)
         {
             int const next = yax_getneighborsect(x, y, *sectnum, YAX_CEILING);
-            if (next >= 0)
+            if (next >= 0 && yaxsteps++ < yax_maxsteps())
             {
                 if (z >= getceilzofslope(next, x, y))
                     SET_AND_RETURN(*sectnum, next);
@@ -13486,7 +13567,7 @@ void updatesectorz_compat(int32_t const x, int32_t const y, int32_t const z, int
         if ((mcf == -1 || mcf == YAX_FLOOR) && z > fz)
         {
             int const next = yax_getneighborsect(x, y, *sectnum, YAX_FLOOR);
-            if (next >= 0)
+            if (next >= 0 && yaxsteps++ < yax_maxsteps())
             {
                 if (z <= getflorzofslope(next, x, y))
                     SET_AND_RETURN(*sectnum, next);
@@ -13597,6 +13678,7 @@ void updatesectorneighborz(int32_t const x, int32_t const y, int32_t const z, in
 
 #ifdef YAX_ENABLE
     int mcf = -1;
+    int yaxsteps = 0;  // see yax_maxsteps()
 restart:
 #endif
     uint32_t const correctedsectnum = (unsigned)*sectnum;
@@ -13614,7 +13696,7 @@ restart:
             if ((mcf == -1 || mcf == YAX_CEILING) && z < cz)
             {
                 int const next = yax_getneighborsect(x, y, correctedsectnum, YAX_CEILING);
-                if (next >= 0)
+                if (next >= 0 && yaxsteps++ < yax_maxsteps())
                 {
                     if (z >= getceilzofslope(next, x, y))
                         SET_AND_RETURN(*sectnum, next);
@@ -13628,7 +13710,7 @@ restart:
             if ((mcf == -1 || mcf == YAX_FLOOR) && z > fz)
             {
                 int const next = yax_getneighborsect(x, y, correctedsectnum, YAX_FLOOR);
-                if (next >= 0)
+                if (next >= 0 && yaxsteps++ < yax_maxsteps())
                 {
                     if (z <= getflorzofslope(next, x, y))
                         SET_AND_RETURN(*sectnum, next);
@@ -14357,12 +14439,14 @@ void yax_getzsofslope(int sectNum, int playerX, int playerY, int32_t *pCeilZ, in
     int didFloor   = 0;
     int testSector = 0;
     int nextSector = 0;
+    int yaxsteps   = 0;  // see yax_maxsteps(); declared here, as the gotos below jump into the blocks
 
     if ((sector[sectNum].ceilingstat & 512) == 0)
     {
         testSector = -1;
         nextSector = sectNum;
-        while ((nextSector = yax_getneighborsect(playerX, playerY, nextSector, YAX_CEILING)) >= 0)
+        yaxsteps = 0;
+        while ((nextSector = yax_getneighborsect(playerX, playerY, nextSector, YAX_CEILING)) >= 0 && yaxsteps++ < yax_maxsteps())
             testSector = nextSector;
 
         if (testSector >= 0)
@@ -14377,7 +14461,8 @@ ceiling:
     {
         testSector = -1;
         nextSector = sectNum;
-        while ((nextSector = yax_getneighborsect(playerX, playerY, nextSector, YAX_FLOOR)) >= 0)
+        yaxsteps = 0;
+        while ((nextSector = yax_getneighborsect(playerX, playerY, nextSector, YAX_FLOOR)) >= 0 && yaxsteps++ < yax_maxsteps())
             testSector = nextSector;
 
         if (testSector >= 0)
@@ -14400,8 +14485,8 @@ int32_t yax_getceilzofslope(int const sectnum, vec2_t const vect)
 {
     if ((sector[sectnum].ceilingstat&512)==0)
     {
-        int testsectnum = sectnum, nsect;
-        while ((nsect = yax_getneighborsect(vect.x, vect.y, testsectnum, YAX_CEILING)) >= 0)
+        int testsectnum = sectnum, nsect, yaxsteps = 0;  // see yax_maxsteps()
+        while ((nsect = yax_getneighborsect(vect.x, vect.y, testsectnum, YAX_CEILING)) >= 0 && yaxsteps++ < yax_maxsteps())
             testsectnum = nsect;
         return getcorrectceilzofslope(testsectnum, vect.x, vect.y);
     }
@@ -14413,8 +14498,8 @@ int32_t yax_getflorzofslope(int const sectnum, vec2_t const vect)
 {
     if ((sector[sectnum].floorstat&512)==0)
     {
-        int testsectnum = sectnum, nsect;
-        while ((nsect = yax_getneighborsect(vect.x, vect.y, testsectnum, YAX_FLOOR)) >= 0)
+        int testsectnum = sectnum, nsect, yaxsteps = 0;  // see yax_maxsteps()
+        while ((nsect = yax_getneighborsect(vect.x, vect.y, testsectnum, YAX_FLOOR)) >= 0 && yaxsteps++ < yax_maxsteps())
             testsectnum = nsect;
         return getcorrectflorzofslope(testsectnum, vect.x, vect.y);
     }
