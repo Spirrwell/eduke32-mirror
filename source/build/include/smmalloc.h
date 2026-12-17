@@ -28,6 +28,7 @@
 #include <initializer_list>
 #include <memory>
 #include <stdint.h>
+#include <type_traits>
 
 #if __SANITIZE_ADDRESS__ == 1
 # include "sanitizer/asan_interface.h"
