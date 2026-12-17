@@ -168,8 +168,13 @@ int32_t scriptfile_getbraces(scriptfile *sf, char **braceend)
 
     do
     {
+        // Every caller uses *braceend after a 0, so the end of the file is an error: returning 0 left it unset,
+        // and the parsers looped or jumped to whatever the stack held there
         if (sf->textptr >= sf->eof)
-            return 0;
+        {
+            LOG_F(ERROR, "%s:%d: '{' without its '}'", sf->filename, scriptfile_getlinum(sf, bracestart - 1));
+            return -1;
+        }
         else if (sf->textptr[0] == '{')
             bracecnt++;
         else if (sf->textptr[0] == '}')
