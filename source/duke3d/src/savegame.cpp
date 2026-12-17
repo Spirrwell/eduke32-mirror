@@ -2178,7 +2178,7 @@ void sv_restoreactors(actor_t * const actor)
                 OSD_Printf("couldn't find savegame label %s\n", &savegame_labels[AC_ACTION_ID(a.t_data) << 6]);
 
                 if (G_TileHasActor(s->picnum))
-                    AC_ACTION_ID(a.t_data) = g_tile[s->picnum].execPtr[2];
+                    AC_ACTION_ID(a.t_data) = g_tile[s->picnum].execPtr[1];
 
                 AC_ACTION_COUNT(a.t_data) = 0;
                 AC_CURFRAME(a.t_data)     = 0;
