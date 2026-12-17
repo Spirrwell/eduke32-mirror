@@ -83,8 +83,18 @@ static playbackstatus MV_GetNextVOCBlock(VoiceNode *voice)
 
     int done = FALSE;
 
+    // The file's blocks can loop (the sound's loop, repeat blocks) around no sound data at all: a parse that has read
+    // this many blocks without finding a sound to play stops the voice instead of looping in the mixer for ever
+    int blocksleft = 65536;
+
     do
     {
+        if (--blocksleft < 0)
+        {
+            done = 2;
+            break;
+        }
+
         // Stop playing if we get a null pointer
         if (ptr == nullptr)
         {
@@ -95,13 +105,19 @@ static playbackstatus MV_GetNextVOCBlock(VoiceNode *voice)
         // terminator is not mandatory according to
         // http://wiki.multimedia.cx/index.php?title=Creative_Voice
 
-        if ((uint32_t)(ptr - (uint8_t *)voice->rawdataptr) >= voice->rawdatasiz)
+        // what the file holds from ptr on (a block's header and contents are checked against it)
+        uint32_t const offset = (uint32_t)(ptr - (uint8_t *)voice->rawdataptr);
+
+        if (offset >= voice->rawdatasiz)
             blocktype = 0;  // fake a terminator
         else
             blocktype = *ptr;
 
+        if (blocktype != 0 && voice->rawdatasiz - offset < 4)
+            blocktype = 0;  // a block header cut short ends the data too
+
         if (blocktype != 0)
-            blocklength = ptr[1]|(ptr[2]<<8)|(ptr[3]<<16);
+            blocklength = min<size_t>(ptr[1]|(ptr[2]<<8)|(ptr[3]<<16), voice->rawdatasiz - offset - 4);
         else
             blocklength = 0;
         // would need one byte pad at end of alloc'd region:
@@ -121,17 +137,26 @@ end_of_data:
             }
             else
             {
+                // parse again from the loop's start, as a new call would (a loop here, so blocksleft counts on)
                 voice->NextBlock    = voice->Loop.Start;
                 voice->BlockLength  = 0;
                 voice->position     = 0;
-                return MV_GetNextVOCBlock(voice);
+                ptr = (uint8_t const *)voice->NextBlock;
+                samplespeed = tc = 0;
+                voicemode = lastblocktype = packtype = 0;
+                continue;
             }
             break;
 
         case 1 :
             // Sound data block
+            if (blocklength < 2)  // too short for its header
+            {
+                ptr += blocklength;
+                break;
+            }
             voice->bits  = 8;
-            voice->channels = voicemode + 1;
+            voice->channels = voicemode == 1 ? 2 : 1;  // other modes are skipped below
             if (lastblocktype != 8)
             {
                 tc = (uint32_t)*ptr << 8;
@@ -173,7 +198,7 @@ end_of_data:
 
         case 6 :
             // Repeat begin
-            if (voice->Loop.End == nullptr)
+            if (voice->Loop.End == nullptr && blocklength >= 2)
             {
                 voice->Loop.Count = B_LITTLE16(*(uint16_t const *)ptr);
                 voice->Loop.Start = (char *)((intptr_t) ptr + blocklength);
@@ -203,6 +228,11 @@ end_of_data:
 
         case 8 :
             // Extended block
+            if (blocklength < 4)
+            {
+                ptr += blocklength;
+                break;
+            }
             voice->bits  = 8;
             voice->channels = 1;
             tc = B_LITTLE16(*(uint16_t const *)ptr);
@@ -213,6 +243,11 @@ end_of_data:
 
         case 9 :
             // New sound data block
+            if (blocklength < 12)
+            {
+                ptr += blocklength;
+                goto end_of_block9;
+            }
             samplespeed = B_LITTLE32(*(uint32_t const *)ptr);
             BitsPerSample = (unsigned)*(ptr + 4);
             Channels = (unsigned)*(ptr + 5);
@@ -242,6 +277,7 @@ end_of_data:
             // CAUTION:
             //  SNAKRM.VOC is corrupt!  blocklength gets us beyond the
             //  end of the file.
+        end_of_block9:
             if ((uint32_t)(ptr - (uint8_t *)voice->rawdataptr) >= voice->rawdatasiz)
                 goto end_of_data;
 
@@ -351,6 +387,10 @@ int MV_PlayWAV(char *ptr, uint32_t length, int loopstart, int loopend, int pitch
     if (!MV_Installed)
         return MV_Error;
 
+    // the headers must be in the file (the format header is read whatever its chunk's size says)
+    if (length < sizeof(riff_header) + sizeof(format_header))
+        return MV_SetErrorCode(MV_InvalidFile);
+
     riff_header   riff;
     memcpy(&riff, ptr, sizeof(riff_header));
     riff.file_size   = B_LITTLE32(riff.file_size);
@@ -368,12 +408,19 @@ int MV_PlayWAV(char *ptr, uint32_t length, int loopstart, int loopend, int pitch
     format.nBlockAlign     = B_LITTLE16(format.nBlockAlign);
     format.nBitsPerSample  = B_LITTLE16(format.nBitsPerSample);
 
+    // the data chunk's header follows the format chunk, whose size comes from the file
+    if ((uint64_t)sizeof(riff_header) + riff.format_size + sizeof(data_header) > length)
+        return MV_SetErrorCode(MV_InvalidFile);
+
     data_header   data;
     memcpy(&data, ptr + sizeof(riff_header) + riff.format_size, sizeof(data_header));
     data.size = B_LITTLE32(data.size);
 
+    // a size past the file's end (a file cut short) plays what is there
+    data.size = min<uint32_t>(data.size, length - (sizeof(riff_header) + riff.format_size + sizeof(data_header)));
+
     // Check if it's PCM data.
-    if (format.wFormatTag != 1 || (format.nChannels != 1 && format.nChannels != 2) ||
+    if (format.wFormatTag != 1 || (format.nChannels != 1 && format.nChannels != 2) || format.nSamplesPerSec == 0 ||
         ((format.nBitsPerSample != 8) && (format.nBitsPerSample != 16)) || memcmp(data.DATA, "data", 4) != 0)
         return MV_SetErrorCode(MV_InvalidFile);
 
@@ -449,8 +496,8 @@ int MV_PlayVOC(char *ptr, uint32_t length, int loopstart, int loopend, int pitch
     if (!MV_Installed)
         return MV_Error;
 
-    // Make sure it looks like a valid VOC file.
-    if (memcmp(ptr, "Creative Voice File", 19) != 0)
+    // Make sure it looks like a valid VOC file (the header holds the data's offset at 0x14).
+    if (length < 0x16 || memcmp(ptr, "Creative Voice File", 19) != 0)
         return MV_SetErrorCode(MV_InvalidFile);
 
     // Request a voice from the voice pool

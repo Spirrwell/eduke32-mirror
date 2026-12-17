@@ -135,6 +135,13 @@ static bool MV_Mix(VoiceNode * const voice, int const buffer)
     uint32_t       bufsiz = voice->FixedPointBufferSize;
     uint32_t const rate   = voice->RateScale;
 
+    // a sampling rate of 0 from a corrupt file (a VOC block's) can't be mixed: it would divide by zero below
+    if (rate == 0)
+    {
+        MV_GlobalVolume = gv;
+        return false;
+    }
+
     MV_MixDestination = MV_MixBuffer[buffer];
 
     // Add this voice to the mix
@@ -148,7 +155,9 @@ static bool MV_Mix(VoiceNode * const voice, int const buffer)
         // beyond the length of the sample block
         if ((position + bufsiz) >= voclen)
         {
-            if (position >= voclen - voice->channels)
+            // A block without samples (a corrupt VOC or WAV can hand one over) is the end of the block too: voclen -
+            // channels would wrap, and mix() would be called for 0 samples, which its do-while loops take as 2^32
+            if (voclen == 0 || position >= voclen - voice->channels)
             {
                 if (voice->GetSound(voice) != KeepPlaying)
                 {
