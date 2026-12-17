@@ -1254,6 +1254,12 @@ static int __fastcall Gv_GetArrayOrStruct(int const gameVar, int const spriteNum
 
             case STRUCT_TSPR:
                 CHECK_INDEX(MAXSPRITES);
+                // a sprite has a tsprite only while EVENT_ANIMATESPRITES runs for it
+                if (EDUKE32_PREDICT_FALSE(spriteext[arrayIndex].tspr == NULL))
+                {
+                    returnValue = arrayIndex;
+                    goto badindex;
+                }
                 returnValue = VM_GetStruct(TsprLabels[labelNum].flags, (intptr_t *)((intptr_t)(spriteext[arrayIndex].tspr) + TsprLabels[labelNum].offset));
                 break;
 

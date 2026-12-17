@@ -2828,6 +2828,7 @@ GAMEEXEC_STATIC void VM_Execute(int vm_execution_depth /*= false*/)
                 {
                     int const spriteNum = (*insptr++ != g_thisActorVarID) ? Gv_GetVar(insptr[-1]) : vm.spriteNum;
                     VM_ABORT_IF((unsigned)spriteNum >= MAXSPRITES, "invalid sprite %d", spriteNum);
+                    VM_ABORT_IF(spriteext[spriteNum].tspr == NULL, "sprite %d has no tsprite outside EVENT_ANIMATESPRITES", spriteNum);
 
                     auto const &tsprLabel = TsprLabels[*insptr++];
 
@@ -2840,6 +2841,7 @@ GAMEEXEC_STATIC void VM_Execute(int vm_execution_depth /*= false*/)
                 {
                     int const spriteNum = (*insptr++ != g_thisActorVarID) ? Gv_GetVar(insptr[-1]) : vm.spriteNum;
                     VM_ABORT_IF((unsigned)spriteNum >= MAXSPRITES, "invalid sprite %d", spriteNum);
+                    VM_ABORT_IF(spriteext[spriteNum].tspr == NULL, "sprite %d has no tsprite outside EVENT_ANIMATESPRITES", spriteNum);
 
                     auto const &tsprLabel = TsprLabels[*insptr++];
 
@@ -5766,6 +5768,11 @@ breakfor:
 
                                 case STRUCT_TSPR:
                                     AL_CHECK_INDEX(MAXSPRITES);
+                                    if (EDUKE32_PREDICT_FALSE(spriteext[index].tspr == NULL))
+                                    {
+                                        CON_ERRPRINTF("sprite %d has no tsprite outside EVENT_ANIMATESPRITES", index);
+                                        abort_after_error();
+                                    }
                                     structName = "tspr";
                                     labelName = TsprLabels[labelNum].name;
                                     returnValue = VM_GetStruct(TsprLabels[labelNum].flags, (intptr_t *)((intptr_t)(spriteext[index].tspr) + TsprLabels[labelNum].offset));
