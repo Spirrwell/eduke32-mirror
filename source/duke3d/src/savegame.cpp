@@ -2119,7 +2119,7 @@ void sv_prepareactors(actor_t * const actor)
     {
         auto &a = actor[i];
 
-        if (sv_checkoffset(AC_MOVE_ID(a.t_data), CON_MOVE, 3))
+        if (sv_checkoffset(AC_MOVE_ID(a.t_data), CON_MOVE, 2))
         {
             int const index = sv_findlabelindex(AC_MOVE_ID(a.t_data), LABEL_MOVE | LABEL_DEFINE);
             Bassert(index != -1);
