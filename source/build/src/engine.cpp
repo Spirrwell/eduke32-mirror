@@ -12682,6 +12682,11 @@ int32_t nextsectorneighborz(int16_t sectnum, int32_t refz, int16_t topbottom, in
 }
 
 
+// cansee() and neartag() search outward from a sector through the walls their line crosses, and list every sector
+// they enter, each once. A line through a map of many small sectors can enter more than clipsectorlist[] holds
+// (MAXCLIPSECTORS), so they list them here.
+static int16_t searchsectorlist[MAXSECTORS];
+
 //
 // cansee
 //
@@ -12693,10 +12698,10 @@ int32_t cansee_19950829(int32_t xs, int32_t ys, int32_t zs, int16_t sectnums, in
 
     if ((xs == xe) && (ys == ye) && (sectnums == sectnume)) return 1;
 
-    clipsectorlist[0] = sectnums; danum = 1;
+    searchsectorlist[0] = sectnums; danum = 1;
     for(dacnt=0;dacnt<danum;dacnt++)
     {
-        dasectnum = clipsectorlist[dacnt]; sec = &sector[dasectnum];
+        dasectnum = searchsectorlist[dacnt]; sec = &sector[dasectnum];
 
         for(cnt=sec->wallnum,wal=&wall[sec->wallptr];cnt>0;cnt--,wal++)
         {
@@ -12712,12 +12717,12 @@ int32_t cansee_19950829(int32_t xs, int32_t ys, int32_t zs, int16_t sectnums, in
                 if (intz >= nsec->floorz) return 0;
 
                 for(i=danum-1;i>=0;i--)
-                    if (clipsectorlist[i] == nextsector) break;
-                if (i < 0) clipsectorlist[danum++] = nextsector;
+                    if (searchsectorlist[i] == nextsector) break;
+                if (i < 0) searchsectorlist[danum++] = nextsector;
             }
         }
 
-        if (clipsectorlist[dacnt] == sectnume)
+        if (searchsectorlist[dacnt] == sectnume)
             return 1;
     }
     return 0;
@@ -12808,11 +12813,11 @@ restart_grand:
     pendingsectnum = -1;
 #endif
     bitmap_set(sectbitmap, sect1);
-    clipsectorlist[0] = sect1; danum = 1;
+    searchsectorlist[0] = sect1; danum = 1;
 
     for (dacnt=0; dacnt<danum; dacnt++)
     {
-        const int32_t dasectnum = clipsectorlist[dacnt];
+        const int32_t dasectnum = searchsectorlist[dacnt];
         auto const sec = (usectorptr_t)&sector[dasectnum];
         uwallptr_t wal;
         bssize_t cnt;
@@ -12937,7 +12942,7 @@ add_nextsector:
             if (!bitmap_test(sectbitmap, nexts))
             {
                 bitmap_set(sectbitmap, nexts);
-                clipsectorlist[danum++] = nexts;
+                searchsectorlist[danum++] = nexts;
             }
         }
 
@@ -12980,12 +12985,12 @@ void neartag(int32_t xs, int32_t ys, int32_t zs, int16_t sectnum, int16_t ange,
     if (sectnum < 0 || (tagsearch & 3) == 0)
         return;
 
-    clipsectorlist[0] = sectnum;
+    searchsectorlist[0] = sectnum;
     tempshortcnt = 0; tempshortnum = 1;
 
     do
     {
-        const int32_t dasector = clipsectorlist[tempshortcnt];
+        const int32_t dasector = searchsectorlist[tempshortcnt];
 
         const int32_t startwall = sector[dasector].wallptr;
         const int32_t endwall = startwall + sector[dasector].wallnum - 1;
@@ -13026,8 +13031,8 @@ void neartag(int32_t xs, int32_t ys, int32_t zs, int16_t sectnum, int16_t ange,
                 {
                     int32_t zz;
                     for (zz=tempshortnum-1; zz>=0; zz--)
-                        if (clipsectorlist[zz] == nextsector) break;
-                    if (zz < 0) clipsectorlist[tempshortnum++] = nextsector;
+                        if (searchsectorlist[zz] == nextsector) break;
+                    if (zz < 0) searchsectorlist[tempshortnum++] = nextsector;
                 }
             }
         }
