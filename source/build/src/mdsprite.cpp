@@ -366,6 +366,8 @@ int32_t md_defineanimation(int32_t modelid, const char *framestart, const char *
     //find index of finish frame which must trail start frame
     i = framename2index((mdmodel_t *)m,frameend);
     if (i == m->numframes) return -3;
+    // The animation's length, end + 1 - start frames, divides its time when it is drawn
+    if (i < ma.startframe) return -4;
     ma.endframe = i;
 
     ma.fpssc = fpssc;
@@ -1321,9 +1323,10 @@ static inline void quicksort(uint16_t *indexes, float *depths, int32_t first, in
 //--------------------------------------- MD3 LIBRARY BEGINS ---------------------------------------
 static void md3free(md3model_t *m);
 
-static md3model_t *md3load(buildvfs_kfd fil)
+static md3model_t *md3load(buildvfs_kfd fil, const char *filnam)
 {
-    int32_t i, surfi, ofsurf, offs[4], leng[4];
+    int32_t i, surfi, offs[4], leng[4];
+    int64_t ofsurf;
     int32_t maxtrispersurf;
     md3model_t *m;
     md3surf_t *s;
@@ -1344,7 +1347,22 @@ static md3model_t *md3load(buildvfs_kfd fil)
     m->head.eof = B_LITTLE32(m->head.eof);
 #endif
 
-    if ((m->head.id != IDP3_MAGIC) && (m->head.vers != 15)) { md3free(m); return nullptr; }
+    if ((m->head.id != IDP3_MAGIC) || (m->head.vers != 15)) { md3free(m); return nullptr; }
+
+    // The counts and offsets come from the file and size the arrays below: every array must lie within the file, which
+    // also keeps each allocation within its size. A model needs a frame and a surface (surfs[0] is read below and by
+    // the renderers)
+    int64_t const fillen = kfilelength(fil);
+
+    if (m->head.numframes <= 0 || m->head.numsurfs <= 0 || m->head.numtags < 0
+        || m->head.ofsframes < 0 || m->head.ofsframes + m->head.numframes * (int64_t)sizeof(md3frame_t) > fillen
+        || (m->head.numtags > 0 && (m->head.ofstags < 0 || m->head.ofstags + m->head.numtags * (int64_t)sizeof(md3tag_t) > fillen))
+        || m->head.numsurfs > fillen / (int64_t)SIZEOF_MD3SURF_T)
+    {
+        LOG_F(ERROR, "%s: corrupt MD3 model (counts or offsets out of range)", filnam);
+        md3free(m);
+        return nullptr;
+    }
 
     m->numskins = m->head.numskins; //<- dead code?
     m->numframes = m->head.numframes;
@@ -1393,7 +1411,13 @@ static md3model_t *md3load(buildvfs_kfd fil)
     for (surfi=0; surfi<m->head.numsurfs; surfi++)
     {
         s = &m->head.surfs[surfi];
-        klseek(fil,ofsurf,SEEK_SET);
+        if (ofsurf < 0 || ofsurf + (int64_t)SIZEOF_MD3SURF_T > fillen)
+        {
+            LOG_F(ERROR, "%s: corrupt MD3 model (surface %d outside the file)", filnam, surfi);
+            md3free(m);
+            return nullptr;
+        }
+        klseek(fil,(int32_t)ofsurf,SEEK_SET);
         if (kread_and_test(fil,s,SIZEOF_MD3SURF_T)) { md3free(m); return nullptr; }
 
 #if B_BIG_ENDIAN != 0
@@ -1405,15 +1429,41 @@ static md3model_t *md3load(buildvfs_kfd fil)
         }
 #endif
 
-        offs[0] = ofsurf+s->ofstris;
-        offs[1] = ofsurf+s->ofsshaders;
-        offs[2] = ofsurf+s->ofsuv;
-        offs[3] = ofsurf+s->ofsxyzn;
+        // Every frame is drawn from every surface, so a surface holds the model's frames: no more (the geometry is
+        // sized by the model's count), no fewer (they would be read past its vertices)
+        if (s->numframes != m->head.numframes || s->numshaders < 0 || s->numverts < 0 || s->numtris < 0)
+        {
+            LOG_F(ERROR, "%s: corrupt MD3 model (surface %d: counts out of range)", filnam, surfi);
+            md3free(m);
+            return nullptr;
+        }
 
-        leng[0] = s->numtris*sizeof(md3tri_t);
-        leng[1] = s->numshaders*sizeof(md3shader_t);
-        leng[2] = s->numverts*sizeof(md3uv_t);
-        leng[3] = s->numframes*s->numverts*sizeof(md3xyzn_t);
+        {
+            int64_t const offs64[4] = { ofsurf + s->ofstris, ofsurf + s->ofsshaders, ofsurf + s->ofsuv, ofsurf + s->ofsxyzn };
+            int64_t const leng64[4] = { s->numtris * (int64_t)sizeof(md3tri_t), s->numshaders * (int64_t)sizeof(md3shader_t),
+                                        s->numverts * (int64_t)sizeof(md3uv_t),
+                                        (int64_t)s->numframes * s->numverts * (int64_t)sizeof(md3xyzn_t) };
+
+            for (i = 0; i < 4; i++)
+            {
+                if (leng64[i] > 0 && (offs64[i] < 0 || offs64[i] + leng64[i] > fillen))
+                {
+                    LOG_F(ERROR, "%s: corrupt MD3 model (surface %d: data outside the file)", filnam, surfi);
+                    md3free(m);
+                    return nullptr;
+                }
+
+                offs[i] = leng64[i] > 0 ? (int32_t)offs64[i] : 0;
+                leng[i] = (int32_t)leng64[i];
+            }
+
+            if ((int64_t)leng[0] + leng[1] + leng[2] + leng[3] > INT32_MAX)
+            {
+                LOG_F(ERROR, "%s: corrupt MD3 model (surface %d: counts out of range)", filnam, surfi);
+                md3free(m);
+                return nullptr;
+            }
+        }
 
         //memoryusage += (s->numverts * s->numframes * sizeof(md3xyzn_t));
         //OSD_Printf("Current model geometry memory usage : %i.\n", memoryusage);
@@ -1455,6 +1505,16 @@ static md3model_t *md3load(buildvfs_kfd fil)
             }
         }
 #endif
+        // The renderers take a triangle's indexes into the vertices and texture coordinates as they are
+        for (i = 0; i < s->numtris; i++)
+            if ((uint32_t)s->tris[i].i[0] >= (uint32_t)s->numverts || (uint32_t)s->tris[i].i[1] >= (uint32_t)s->numverts
+                || (uint32_t)s->tris[i].i[2] >= (uint32_t)s->numverts)
+            {
+                LOG_F(ERROR, "%s: corrupt MD3 model (surface %d: triangle %d indexes a vertex it lacks)", filnam, surfi, i);
+                md3free(m);
+                return nullptr;
+            }
+
         maxmodelverts = max(maxmodelverts, s->numverts);
         maxmodeltris = max(maxmodeltris, s->numtris);
         maxtrispersurf = max(maxtrispersurf, s->numtris);
@@ -2559,7 +2619,7 @@ mdmodel_t *mdload(const char *filnam)
         vm = (mdmodel_t *)md2load(fil,filnam);
         break; //IDP2
     case IDP3_MAGIC:
-        vm = (mdmodel_t *)md3load(fil);
+        vm = (mdmodel_t *)md3load(fil,filnam);
         break; //IDP3
     default:
         vm = NULL;
