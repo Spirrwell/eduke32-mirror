@@ -846,11 +846,15 @@ void CONFIG_WriteSettings(void) // save binds and aliases to <cfgname>_settings.
 
     char *dummy = NULL;
     char filename[BMAX_PATH];
+    // Bstrtoken() ends the string it reads at the '.', and CONFIG_WriteSetup() writes to g_setupFileName afterwards
+    char setupFileName[BMAX_PATH];
+    Bstrncpyz(setupFileName, g_setupFileName, sizeof(setupFileName));
+    char const *const p = Bstrtoken(setupFileName, ".", &dummy, 1);
 
-    if (!Bstrcmp(g_setupFileName, SETUPFILENAME))
+    if (!p || !Bstrcmp(g_setupFileName, SETUPFILENAME))
         Bsprintf(filename, "settings.cfg");
     else
-        Bsprintf(filename, "%s_settings.cfg", Bstrtoken(g_setupFileName, ".", &dummy, 1));
+        Bsprintf(filename, "%s_settings.cfg", p);
 
     buildvfs_FILE fp = buildvfs_fopen_write(filename);
 
