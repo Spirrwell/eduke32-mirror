@@ -2119,8 +2119,7 @@ static int32_t defsparser(scriptfile *script)
                     LOG_F(ERROR, "%s:%d: skybox: filename missing for %s", script->filename, scriptfile_getlinum(script, skyboxtokptr), skyfaces[i]);
                     happy = 0;
                 }
-                // FIXME?
-                if (check_file_exist(fn[i]))
+                else if (check_file_exist(fn[i]))
                     happy = 0;
             }
             if (!happy) break;
