@@ -12814,18 +12814,20 @@ static int16_t yax_cansee_fixsector(int32_t x, int32_t y, int32_t z, int16_t sta
     if (cb || fb)
     {
         int16_t curSect = startSect;
+        int yaxsteps = 0;  // see yax_maxsteps()
         while(z < getcorrectceilzofslope(curSect, x, y))
         {
             int16_t prevSect = curSect;
             curSect = yax_getneighborsect(x, y, curSect, YAX_CEILING);
-            if (curSect < 0) return prevSect;
+            if (curSect < 0 || yaxsteps++ == yax_maxsteps()) return prevSect;
         }
 
+        yaxsteps = 0;
         while(z > getcorrectflorzofslope(curSect, x, y))
         {
             int16_t prevSect = curSect;
             curSect = yax_getneighborsect(x, y, curSect, YAX_FLOOR);
-            if (curSect < 0) return prevSect;
+            if (curSect < 0 || yaxsteps++ == yax_maxsteps()) return prevSect;
         }
 
         return curSect;
@@ -13540,6 +13542,7 @@ void updatesectorz_compat(int32_t const x, int32_t const y, int32_t const z, int
 
 #ifdef YAX_ENABLE
         int mcf = -1;
+        int yaxsteps = 0;  // see yax_maxsteps()
     restart:
 #endif
         // this block used to be outside the "if" and caused crashes in Polymost Mapster32
@@ -13550,7 +13553,7 @@ void updatesectorz_compat(int32_t const x, int32_t const y, int32_t const z, int
         if ((mcf == -1 || mcf == YAX_CEILING) && z < cz)
         {
             int const next = yax_getneighborsect(x, y, *sectnum, YAX_CEILING);
-            if (next >= 0)
+            if (next >= 0 && yaxsteps++ < yax_maxsteps())
             {
                 if (z >= getceilzofslope(next, x, y))
                     SET_AND_RETURN(*sectnum, next);
@@ -13564,7 +13567,7 @@ void updatesectorz_compat(int32_t const x, int32_t const y, int32_t const z, int
         if ((mcf == -1 || mcf == YAX_FLOOR) && z > fz)
         {
             int const next = yax_getneighborsect(x, y, *sectnum, YAX_FLOOR);
-            if (next >= 0)
+            if (next >= 0 && yaxsteps++ < yax_maxsteps())
             {
                 if (z <= getflorzofslope(next, x, y))
                     SET_AND_RETURN(*sectnum, next);
@@ -13675,6 +13678,7 @@ void updatesectorneighborz(int32_t const x, int32_t const y, int32_t const z, in
 
 #ifdef YAX_ENABLE
     int mcf = -1;
+    int yaxsteps = 0;  // see yax_maxsteps()
 restart:
 #endif
     uint32_t const correctedsectnum = (unsigned)*sectnum;
@@ -13692,7 +13696,7 @@ restart:
             if ((mcf == -1 || mcf == YAX_CEILING) && z < cz)
             {
                 int const next = yax_getneighborsect(x, y, correctedsectnum, YAX_CEILING);
-                if (next >= 0)
+                if (next >= 0 && yaxsteps++ < yax_maxsteps())
                 {
                     if (z >= getceilzofslope(next, x, y))
                         SET_AND_RETURN(*sectnum, next);
@@ -13706,7 +13710,7 @@ restart:
             if ((mcf == -1 || mcf == YAX_FLOOR) && z > fz)
             {
                 int const next = yax_getneighborsect(x, y, correctedsectnum, YAX_FLOOR);
-                if (next >= 0)
+                if (next >= 0 && yaxsteps++ < yax_maxsteps())
                 {
                     if (z <= getflorzofslope(next, x, y))
                         SET_AND_RETURN(*sectnum, next);
@@ -14435,12 +14439,14 @@ void yax_getzsofslope(int sectNum, int playerX, int playerY, int32_t *pCeilZ, in
     int didFloor   = 0;
     int testSector = 0;
     int nextSector = 0;
+    int yaxsteps   = 0;  // see yax_maxsteps(); declared here, as the gotos below jump into the blocks
 
     if ((sector[sectNum].ceilingstat & 512) == 0)
     {
         testSector = -1;
         nextSector = sectNum;
-        while ((nextSector = yax_getneighborsect(playerX, playerY, nextSector, YAX_CEILING)) >= 0)
+        yaxsteps = 0;
+        while ((nextSector = yax_getneighborsect(playerX, playerY, nextSector, YAX_CEILING)) >= 0 && yaxsteps++ < yax_maxsteps())
             testSector = nextSector;
 
         if (testSector >= 0)
@@ -14455,7 +14461,8 @@ ceiling:
     {
         testSector = -1;
         nextSector = sectNum;
-        while ((nextSector = yax_getneighborsect(playerX, playerY, nextSector, YAX_FLOOR)) >= 0)
+        yaxsteps = 0;
+        while ((nextSector = yax_getneighborsect(playerX, playerY, nextSector, YAX_FLOOR)) >= 0 && yaxsteps++ < yax_maxsteps())
             testSector = nextSector;
 
         if (testSector >= 0)
@@ -14478,8 +14485,8 @@ int32_t yax_getceilzofslope(int const sectnum, vec2_t const vect)
 {
     if ((sector[sectnum].ceilingstat&512)==0)
     {
-        int testsectnum = sectnum, nsect;
-        while ((nsect = yax_getneighborsect(vect.x, vect.y, testsectnum, YAX_CEILING)) >= 0)
+        int testsectnum = sectnum, nsect, yaxsteps = 0;  // see yax_maxsteps()
+        while ((nsect = yax_getneighborsect(vect.x, vect.y, testsectnum, YAX_CEILING)) >= 0 && yaxsteps++ < yax_maxsteps())
             testsectnum = nsect;
         return getcorrectceilzofslope(testsectnum, vect.x, vect.y);
     }
@@ -14491,8 +14498,8 @@ int32_t yax_getflorzofslope(int const sectnum, vec2_t const vect)
 {
     if ((sector[sectnum].floorstat&512)==0)
     {
-        int testsectnum = sectnum, nsect;
-        while ((nsect = yax_getneighborsect(vect.x, vect.y, testsectnum, YAX_FLOOR)) >= 0)
+        int testsectnum = sectnum, nsect, yaxsteps = 0;  // see yax_maxsteps()
+        while ((nsect = yax_getneighborsect(vect.x, vect.y, testsectnum, YAX_FLOOR)) >= 0 && yaxsteps++ < yax_maxsteps())
             testsectnum = nsect;
         return getcorrectflorzofslope(testsectnum, vect.x, vect.y);
     }

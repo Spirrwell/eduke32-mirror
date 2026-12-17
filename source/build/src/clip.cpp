@@ -2007,6 +2007,7 @@ void getzrange(const vec3_t *pos, int16_t sectnum,
     const int16_t origsectnum = sectnum;
     // YAX round, -1:center, 0:ceiling, 1:floor
     int32_t mcf=-1;
+    int32_t yaxsteps = 0;  // layers in this round, see yax_maxsteps()
 #endif
 
     uspriteptr_t curspr=NULL;  // non-NULL when handling sprite with sector-like clipping
@@ -2447,6 +2448,7 @@ restart_grand:
 
         if (mcfchange)
         {
+            yaxsteps = 0;
             layerclipsectnum = origclipsectnum;
             std::copy(origclipsectorlist, origclipsectorlist + origclipsectnum, layerclipsectorlist);
             sectnum = origsectnum;
@@ -2490,7 +2492,7 @@ restart_grand:
                 }
         }
 
-        if (clipsectnum > 0)
+        if (clipsectnum > 0 && yaxsteps++ < yax_maxsteps())
         {
             // sector-like sprite re-init:
             curidx = -1;
