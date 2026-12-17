@@ -1835,6 +1835,12 @@ int32_t sv_loadheader(buildvfs_kfd fil, int32_t spot, savehead_t *h)
         return -1;
     }
 
+    // The strings are written with Bstrncpyz(), so a file that is a savegame has a terminator in each; the menus and
+    // the checks below read them as C strings.
+    h->savename[sizeof(h->savename) - 1]     = '\0';
+    h->boardfn[sizeof(h->boardfn) - 1]       = '\0';
+    h->scriptname[sizeof(h->scriptname) - 1] = '\0';
+
     if (Bmemcmp(h->headerstr, "E32SAVEGAME", 11))
     {
         char headerCstr[sizeof(h->headerstr) + 1];
