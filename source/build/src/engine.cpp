@@ -2503,7 +2503,8 @@ int32_t animateoffs(int const tilenum)
         case PICANM_ANIMTYPE_BACK: offs = -(i % (animnum + 1)); break;
     }
 
-    return offs;
+    // the last tile is as far forward as an animation goes: CON's settiledata gives any tile up to 255 frames
+    return min(offs, (MAXTILES - 1) - tilenum);
 }
 
 
@@ -13810,6 +13811,14 @@ void videoSetCorrectedAspect()
 //
 void videoSetViewableArea(int32_t x1, int32_t y1, int32_t x2, int32_t y2)
 {
+    // The loops below write startumost[] and startdmost[] (xdim entries) from x1 to x2, the classic renderer draws
+    // the rows those allow, and xdimen is divided by: the area stays on the screen and is at least a pixel wide.
+    // A script's EVENT_UPDATESCREENAREA gives these coordinates as it likes.
+    x1 = clamp(x1, 0, xdim-1);
+    x2 = clamp(x2, x1, xdim-1);
+    y1 = clamp(y1, 0, ydim-1);
+    y2 = clamp(y2, y1, ydim-1);
+
     windowxy1.x = x1; wx1 = (x1<<12);
     windowxy1.y = y1; wy1 = (y1<<12);
     windowxy2.x = x2; wx2 = ((x2+1)<<12);
