@@ -1334,6 +1334,16 @@ void __fastcall VM_SetUserdef(int const labelNum, int const lParm2, int32_t cons
         return;
     }
 
+    // for the members the game uses as an index (into sprite[], g_player[], g_mapInfo[], g_gametypeFlags[], ...)
+    auto const inRange = [&](int const lo, int const hi)
+    {
+        if (EDUKE32_PREDICT_TRUE(iSet >= lo && iSet <= hi))
+            return true;
+
+        CON_ERRPRINTF("invalid value %d for userdef %s", iSet, UserdefsLabels[labelNum].name);
+        return false;
+    };
+
     switch (labelNum)
     {
         case USERDEFS_GOD:                          ud.god                           = iSet; break;
@@ -1353,7 +1363,7 @@ void __fastcall VM_SetUserdef(int const labelNum, int const lParm2, int32_t cons
         case USERDEFS_SHOWWEAPONS:                  ud.showweapons                   = iSet; break;
         case USERDEFS_PAUSE_ON:                     ud.pause_on                      = iSet; break;
         case USERDEFS_FROM_BONUS:                   ud.from_bonus                    = iSet; break;
-        case USERDEFS_CAMERASPRITE:                 ud.camerasprite                  = iSet; break;
+        case USERDEFS_CAMERASPRITE:                 if (inRange(-1, MAXSPRITES-1)) ud.camerasprite = iSet; break;
         case USERDEFS_LAST_CAMSPRITE:               ud.last_camsprite                = iSet; break;
         case USERDEFS_LAST_LEVEL:                   ud.last_level                    = iSet; break;
         case USERDEFS_SECRETLEVEL:                  ud.secretlevel                   = iSet; break;
@@ -1375,8 +1385,8 @@ void __fastcall VM_SetUserdef(int const labelNum, int const lParm2, int32_t cons
         case USERDEFS_AUTO_RUN:                     ud.auto_run                      = iSet; break;
         case USERDEFS_COORDS:                       ud.coords                        = iSet; break;
         case USERDEFS_TICKRATE:                     ud.showfps                       = iSet; break;
-        case USERDEFS_M_COOP:                       ud.m_coop                        = iSet; break;
-        case USERDEFS_COOP:                         ud.coop                          = iSet; break;
+        case USERDEFS_M_COOP:                       if (inRange(0, MAXGAMETYPES-1)) ud.m_coop = iSet; break;
+        case USERDEFS_COOP:                         if (inRange(0, MAXGAMETYPES-1)) ud.coop   = iSet; break;
         case USERDEFS_SCREEN_SIZE:
             if (ud.screen_size != iSet)
             {
@@ -1402,13 +1412,13 @@ void __fastcall VM_SetUserdef(int const labelNum, int const lParm2, int32_t cons
         case USERDEFS_DETAIL:                       ud.detail                        = clamp(iSet, 1, 16); break;
         case USERDEFS_M_FFIRE:                      ud.m_ffire                       = iSet; break;
         case USERDEFS_FFIRE:                        ud.ffire                         = iSet; break;
-        case USERDEFS_M_PLAYER_SKILL:               ud.m_player_skill                = iSet; break;
-        case USERDEFS_M_LEVEL_NUMBER:               ud.m_level_number                = iSet; break;
-        case USERDEFS_M_VOLUME_NUMBER:              ud.m_volume_number               = iSet; break;
-        case USERDEFS_MULTIMODE:                    ud.multimode                     = iSet; break;
-        case USERDEFS_PLAYER_SKILL:                 ud.player_skill                  = iSet; break;
-        case USERDEFS_LEVEL_NUMBER:                 ud.level_number                  = iSet; break;
-        case USERDEFS_VOLUME_NUMBER:                ud.volume_number                 = iSet; break;
+        case USERDEFS_M_PLAYER_SKILL:               if (inRange(0, MAXSKILLS-1))  ud.m_player_skill  = iSet; break;
+        case USERDEFS_M_LEVEL_NUMBER:               if (inRange(0, MAXLEVELS-1))  ud.m_level_number  = iSet; break;
+        case USERDEFS_M_VOLUME_NUMBER:              if (inRange(0, MAXVOLUMES-1)) ud.m_volume_number = iSet; break;
+        case USERDEFS_MULTIMODE:                    if (inRange(1, MAXPLAYERS))   ud.multimode       = iSet; break;
+        case USERDEFS_PLAYER_SKILL:                 if (inRange(0, MAXSKILLS-1))  ud.player_skill    = iSet; break;
+        case USERDEFS_LEVEL_NUMBER:                 if (inRange(0, MAXLEVELS-1))  ud.level_number    = iSet; break;
+        case USERDEFS_VOLUME_NUMBER:                if (inRange(0, MAXVOLUMES-1)) ud.volume_number   = iSet; break;
         case USERDEFS_M_MARKER:                     ud.m_marker                      = iSet; break;
         case USERDEFS_MARKER:                       ud.marker                        = iSet; break;
         case USERDEFS_MOUSEFLIP:                    ud.mouseflip                     = iSet; break;
@@ -1442,10 +1452,14 @@ void __fastcall VM_SetUserdef(int const labelNum, int const lParm2, int32_t cons
         case USERDEFS_GLOBALFLAGS:                  globalflags                      = iSet; break;
         case USERDEFS_GLOBALGAMEFLAGS:              duke3d_globalflags               = iSet; break;
         case USERDEFS_VM_PLAYER:
+            if (!inRange(0, MAXPLAYERS-1))
+                break;
             vm.playerNum = iSet;
             vm.pPlayer   = g_player[iSet].ps;
             break;
         case USERDEFS_VM_SPRITE:
+            if (!inRange(0, MAXSPRITES-1))
+                break;
             vm.spriteNum = iSet;
             vm.pSprite   = &sprite[iSet];
             vm.pActor    = &actor[iSet];

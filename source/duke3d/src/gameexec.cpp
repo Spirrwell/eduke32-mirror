@@ -1451,6 +1451,10 @@ static void ResizeArray(int const arrayNum, int const newSize)
     }
 #endif
 
+// For the commands that pass the current actor's number to the game: an event without an actor runs with sprite -1
+// and only a dummy vm.pSprite, and they would index sprite[], actor[] and their kin with it.
+#define VM_ABORT_IF_NO_ACTOR() VM_ABORT_IF((unsigned)vm.spriteNum >= MAXSPRITES, "invalid sprite %d", vm.spriteNum)
+
 
 GAMEEXEC_STATIC void VM_Execute(int vm_execution_depth /*= false*/)
 {
@@ -2925,6 +2929,9 @@ GAMEEXEC_STATIC void VM_Execute(int vm_execution_depth /*= false*/)
             vInstruction(CON_JUMP):  // this is used for event chaining
                 insptr++;
                 tw = Gv_GetVar(*insptr++);
+                // the compiler's jumps land on an instruction; a script's own "jump <var>" can name any offset
+                VM_ABORT_IF((unsigned)tw >= (unsigned)g_scriptSize || VM_DECODE_INST(apScript[tw]) >= CON_OPCODE_END,
+                            "invalid jump offset %d", tw);
                 insptr = (intptr_t *)(tw + apScript);
                 dispatch();
 
@@ -3242,6 +3249,8 @@ breakfor:
         dispatch();                                                         \
     }
 
+                VM_ABORT_IF_NO_ACTOR();
+
                 if (vm.playerDist > 1024)
                 {
                     int16_t temphit;
@@ -3353,6 +3362,7 @@ breakfor:
                 dispatch();
 
             vInstruction(CON_IFHITWEAPON):
+                VM_ABORT_IF_NO_ACTOR();
                 branch(A_IncurDamage(vm.spriteNum) >= 0);
                 dispatch();
 
@@ -3437,6 +3447,8 @@ breakfor:
 
             vInstruction(CON_IFCANSEE):
             {
+                VM_ABORT_IF_NO_ACTOR();
+
                 auto pSprite = (uspriteptr_t)&sprite[vm.pPlayer->i];
 
 // select sprite for monster to target
@@ -3689,6 +3701,7 @@ breakfor:
 
             vInstruction(CON_FALL):
                 insptr++;
+                VM_ABORT_IF_NO_ACTOR();
                 VM_Fall(vm.spriteNum, vm.pSprite);
                 dispatch();
 
@@ -3707,11 +3720,13 @@ breakfor:
 
             vInstruction(CON_MONEY):
                 insptr++;
+                VM_ABORT_IF_NO_ACTOR();
                 A_SpawnMultiple(vm.spriteNum, MONEY, *insptr++);
                 dispatch();
 
             vInstruction(CON_MAIL):
                 insptr++;
+                VM_ABORT_IF_NO_ACTOR();
                 A_SpawnMultiple(vm.spriteNum, MAIL, *insptr++);
                 dispatch();
 
@@ -3722,6 +3737,7 @@ breakfor:
 
             vInstruction(CON_PAPER):
                 insptr++;
+                VM_ABORT_IF_NO_ACTOR();
                 A_SpawnMultiple(vm.spriteNum, PAPER, *insptr++);
                 dispatch();
 
@@ -3733,6 +3749,7 @@ breakfor:
 
             vInstruction(CON_LOTSOFGLASS):
                 insptr++;
+                VM_ABORT_IF_NO_ACTOR();
 #ifndef EDUKE32_STANDALONE
                 if (!FURY)
                     A_SpawnGlass(vm.spriteNum, *insptr++);
@@ -3743,12 +3760,15 @@ breakfor:
 
             vInstruction(CON_SPAWNWALLGLASS):
                 insptr++;
+                VM_ABORT_IF_NO_ACTOR();
                 {
 #ifndef EDUKE32_STANDALONE
                     if (!FURY)
                     {
                         int const wallNum   = Gv_GetVar(*insptr++);
                         int const numShards = Gv_GetVar(*insptr++);
+                        // a negative wall spawns the glass at the actor
+                        VM_ABORT_IF(wallNum >= numwalls, "invalid wall %d", wallNum);
                         A_SpawnWallGlass(vm.spriteNum, wallNum, numShards);
                     }
 #else
@@ -3760,12 +3780,14 @@ breakfor:
 
             vInstruction(CON_SPAWNWALLSTAINEDGLASS):
                 insptr++;
+                VM_ABORT_IF_NO_ACTOR();
                 {
 #ifndef EDUKE32_STANDALONE
                     if (!FURY)
                     {
                         int const wallNum   = Gv_GetVar(*insptr++);
                         int const numShards = Gv_GetVar(*insptr++);
+                        VM_ABORT_IF(wallNum >= numwalls, "invalid wall %d", wallNum);
                         A_SpawnRandomGlass(vm.spriteNum, wallNum, numShards);
                     }
 #else
@@ -3777,12 +3799,14 @@ breakfor:
 
             vInstruction(CON_SPAWNCEILINGGLASS):
                 insptr++;
+                VM_ABORT_IF_NO_ACTOR();
                 {
 #ifndef EDUKE32_STANDALONE
                     if (!FURY)
                     {
                         int const sectNum   = Gv_GetVar(*insptr++);
                         int const numShards = Gv_GetVar(*insptr++);
+                        VM_ABORT_IF((unsigned)sectNum >= (unsigned)numsectors, "invalid sector %d", sectNum);
                         A_SpawnCeilingGlass(vm.spriteNum, sectNum, numShards);
                     }
 #else
@@ -3914,6 +3938,8 @@ breakfor:
                     VM_ABORT_IF((unsigned)sectNum >= MAXSECTORS, "invalid sector %d", sectNum);
 
                     int const spriteNum = Gv_GetVar(*insptr++);
+                    // -1 is no sprite: A_CallSound() then plays from the sector's sound sprite
+                    VM_ABORT_IF(spriteNum < -1 || spriteNum >= MAXSPRITES, "invalid sprite %d", spriteNum);
 
                     G_ActivateBySector(sectNum, spriteNum);
                     dispatch();
@@ -3926,6 +3952,7 @@ breakfor:
                     VM_ABORT_IF((unsigned)sectNum >= MAXSECTORS, "invalid sector %d", sectNum);
 
                     int const spriteNum = Gv_GetVar(*insptr++);
+                    VM_ABORT_IF(spriteNum < -1 || spriteNum >= MAXSPRITES, "invalid sprite %d", spriteNum);
 
                     G_OperateSectors(sectNum, spriteNum);
                     dispatch();
@@ -3976,6 +4003,7 @@ breakfor:
 
             vInstruction(CON_INSERTSPRITEQ):
                 insptr++;
+                VM_ABORT_IF_NO_ACTOR();
                 A_AddToDeleteQueue(vm.spriteNum);
                 dispatch();
 
@@ -4124,7 +4152,7 @@ breakfor:
                     VM_ABORT_IF(bad_quote(quoteIndex), "invalid quote %d", quoteIndex);
                     VM_ABORT_IF((unsigned)gameFunc >= NUMGAMEFUNCTIONS, "invalid function %d", gameFunc);
 
-                    if (funcPos < 2)
+                    if ((unsigned)funcPos < 2)
                         Bstrcpy(tempbuf, KB_ScanCodeToString(ud.config.KeyboardKeys[gameFunc][funcPos]));
                     else
                     {
@@ -4533,14 +4561,29 @@ breakfor:
                 {
                     int32_t params[4];
                     Gv_FillWithVars(params);
+                    VM_ABORT_IF((unsigned)params[0] >= (unsigned)numsectors, "invalid sector %d", params[0]);
                     aGameVars[g_returnVarID].global = nextsectorneighborz(params[0], params[1], params[2], params[3]);
                 }
                 dispatch();
 
             vInstruction(CON_MOVESECTOR):
                 insptr++;
-                A_MoveSector(Gv_GetVar(*insptr++));
-                dispatch();
+                {
+                    int const spriteNum = Gv_GetVar(*insptr++);
+
+                    VM_ABORT_IF((unsigned)spriteNum >= MAXSPRITES || (unsigned)sprite[spriteNum].sectnum >= (unsigned)numsectors,
+                                "invalid sprite %d", spriteNum);
+
+                    // A_MoveSector() moves each wall of the sprite's sector to a point of g_origins[], from the sprite's T2 on
+                    int const originIdx = T2(spriteNum);
+                    int const numWalls  = sector[sprite[spriteNum].sectnum].wallnum;
+
+                    VM_ABORT_IF((unsigned)originIdx > MAXANIMPOINTS || numWalls > MAXANIMPOINTS - originIdx,
+                                "invalid origin %d for sprite %d", originIdx, spriteNum);
+
+                    A_MoveSector(spriteNum);
+                    dispatch();
+                }
 
             vInstruction(CON_TIME): insptr += 2; dispatch();
 
@@ -4549,9 +4592,12 @@ breakfor:
             vInstruction(CON_QSPAWN):
                 insptr++;
                 {
+                    VM_ABORT_IF_NO_ACTOR();
                     VM_ABORT_IF((unsigned)vm.pSprite->sectnum >= MAXSECTORS, "invalid sector %d", vm.pUSprite->sectnum);
 
                     int const tileNum = Gv_GetVar(*insptr++);
+                    VM_ABORT_IF((unsigned)tileNum >= MAXTILES, "invalid tile %d", tileNum);
+
                     int const spriteNum = A_Spawn(vm.spriteNum, tileNum);
 
                     switch (VM_DECODE_INST(tw))
@@ -4573,9 +4619,12 @@ breakfor:
             vInstruction(CON_ESHOOT):
                 insptr++;
                 {
+                    VM_ABORT_IF_NO_ACTOR();
                     VM_ABORT_IF((unsigned)vm.pSprite->sectnum >= MAXSECTORS, "invalid sector %d", vm.pUSprite->sectnum);
 
                     int j = Gv_GetVar(*insptr++);
+                    VM_ABORT_IF((unsigned)j >= MAXTILES, "invalid tile %d", j);
+
                     j = A_Shoot(vm.spriteNum, j);
 
                     if (VM_DECODE_INST(tw) == CON_ESHOOT)
@@ -4588,10 +4637,14 @@ breakfor:
             vInstruction(CON_ZSHOOT):
                 insptr++;
                 {
+                    VM_ABORT_IF_NO_ACTOR();
                     VM_ABORT_IF((unsigned)vm.pSprite->sectnum >= MAXSECTORS, "invalid sector %d", vm.pUSprite->sectnum);
 
                     int const zvel = (int16_t)Gv_GetVar(*insptr++);
-                    int j = A_ShootWithZvel(vm.spriteNum, Gv_GetVar(*insptr++), zvel);
+                    int j = Gv_GetVar(*insptr++);
+                    VM_ABORT_IF((unsigned)j >= MAXTILES, "invalid tile %d", j);
+
+                    j = A_ShootWithZvel(vm.spriteNum, j, zvel);
 
                     if (VM_DECODE_INST(tw) == CON_EZSHOOT)
                         aGameVars[g_returnVarID].global = j;
@@ -5274,7 +5327,9 @@ breakfor:
             vInstruction(CON_SPAWN):
                 insptr++;
 
+                VM_ABORT_IF_NO_ACTOR();
                 VM_ABORT_IF((unsigned)vm.pSprite->sectnum >= MAXSECTORS, "invalid sector %d", vm.pUSprite->sectnum);
+                VM_ABORT_IF((unsigned)*insptr >= MAXTILES, "invalid tile %d", (int)*insptr);
 
                 A_Spawn(vm.spriteNum, *insptr++);
                 dispatch();
@@ -5401,6 +5456,7 @@ breakfor:
                 {
                     int32_t params[5];
                     Gv_FillWithVars(params);
+                    VM_ABORT_IF_NO_ACTOR();
                     A_RadiusDamage(vm.spriteNum, params[0], params[1], params[2], params[3], params[4]);
                 }
                 dispatch();
@@ -5446,6 +5502,8 @@ breakfor:
                 dispatch();
 
             vInstruction(CON_GUTS):
+                VM_ABORT_IF_NO_ACTOR();
+                VM_ABORT_IF((unsigned)insptr[1] >= MAXTILES, "invalid tile %d", (int)insptr[1]);
 #ifndef EDUKE32_STANDALONE
                 if (!FURY)
                     A_DoGuts(vm.spriteNum, insptr[1], insptr[2]);
@@ -6098,6 +6156,7 @@ breakfor:
 
             vInstruction(CON_ANGOFF):
                 insptr++;
+                VM_ABORT_IF_NO_ACTOR();
                 spriteext[vm.spriteNum].mdangoff = Gv_GetVar(*insptr++);
                 dispatch();
 
