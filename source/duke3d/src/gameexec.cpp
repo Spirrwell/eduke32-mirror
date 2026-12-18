@@ -2659,6 +2659,9 @@ GAMEEXEC_STATIC void VM_Execute(int vm_execution_depth /*= false*/)
                     auto const &wallLabel = WallLabels[*insptr++];
 
                     VM_SetStruct(wallLabel.flags, (intptr_t *)((char *)&wall[wallNum] + wallLabel.offset), Gv_GetVar(*insptr++));
+#ifdef USE_STRUCT_TRACKERS
+                    ++wallchanged[wallNum];
+#endif
                     dispatch();
                 }
 
@@ -2785,6 +2788,9 @@ GAMEEXEC_STATIC void VM_Execute(int vm_execution_depth /*= false*/)
                     auto const &spriteLabel = ActorLabels[*insptr++];
 
                     VM_SetStruct(spriteLabel.flags, (intptr_t *)((char *)&sprite[spriteNum] + spriteLabel.offset), Gv_GetVar(*insptr++));
+#ifdef USE_STRUCT_TRACKERS
+                    ++spritechanged[spriteNum];
+#endif
                     dispatch();
                 }
 
@@ -2880,6 +2886,9 @@ GAMEEXEC_STATIC void VM_Execute(int vm_execution_depth /*= false*/)
                     auto const &sectLabel = SectorLabels[*insptr++];
 
                     VM_SetStruct(sectLabel.flags, (intptr_t *)((char *)&sector[sectNum] + sectLabel.offset), Gv_GetVar(*insptr++));
+#ifdef USE_STRUCT_TRACKERS
+                    ++sectorchanged[sectNum];
+#endif
                     dispatch();
                 }
 
